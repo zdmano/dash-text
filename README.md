@@ -6,8 +6,8 @@ installed with the Homebrew store ([SPAppstore](https://github.com/aaayd/SPAppst
 ![The app on the centre screen: four lines, Show, and the keys](docs/app.png)
 
 > [!NOTE]
-> **Typed lines are known to show in a car** (version 1.0.0, a 2018 XC90 with IHU 3.2). **The feed and the diagnostics report of
-> 1.1.0 have not been in a car yet**: they were run in an ARM emulator against stand-ins for the unit (see [Tests](#tests)).
+> **Typed lines are known to show in a car** (version 1.0.0, a 2018 XC90 with IHU 3.2). **The feed and the diagnostics report
+> have not been in a car yet**: they were run in an ARM emulator against stand-ins for the unit (see [Tests](#tests)).
 > Use it at your own risk.
 
 ## Install
@@ -40,12 +40,12 @@ Lines with `{time}` or the trip computer in them renew themselves: the app looks
 
 ## Feed: lines from a phone or a laptop, with nothing to tap
 
-With the car on the Wi-Fi hotspot of a phone or a laptop, that device can write the lines.
+A phone or a laptop on the same Wi-Fi as the car can write the lines: either the car is on that device's hotspot, or the device is on the car's own Wi-Fi.
 
 1. On the device, run a sender that waits at port 8765, for a try [`app/tools/feed.py`](app/tools/feed.py): `python feed.py`
 2. In the app, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
 
-The app calls the hotspot's device (the car's gateway) and reads lines of text, each `<line 1 to 4>:<text>`:
+The app calls the hotspot's device (the car's gateway) and, when the car's own Wi-Fi is a small network (62 addresses at most), every device on it, and reads lines of text from the first that answers, each `<line 1 to 4>:<text>`:
 
 ```
 1:Hello from the phone
@@ -56,8 +56,8 @@ A fed line stands in for the typed one and is on the display within a second. Wh
 back and the app looks for it again. The choice is kept for the next start.
 
 - The app only calls out and only reads: it waits for nobody in the car and sends nothing.
-- It calls the gateway only when that has a private address (10.x, 172.16-31.x, 192.168.x), so never a mobile network.
-- Whoever runs the hotspot's device decides what is on your driver display. Use your own.
+- It calls private addresses only (10.x, 172.16-31.x, 192.168.x), so never a mobile network.
+- Any device on that Wi-Fi that waits at port 8765 can put text on your driver display. Switch Feed off on a Wi-Fi you share.
 
 ## Diagnose: what an app sees on this unit
 

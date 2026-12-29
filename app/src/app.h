@@ -34,6 +34,7 @@ struct net_calls {
   int (*startup)(int, void *), (*connect)(u32, const void *, int), (*recv)(u32, char *, int, int), (*select)(int, void *, void *, void *, const void *);
   int (*close)(u32), (*bind)(u32, const void *, int), (*listen)(u32, int), (*error)(void);
   u32 (*socket)(int, int, int);
+  int (*mode)(u32, long, u32 *);                     /* ioctlsocket */
   DWORD (*adapters)(void *, DWORD *);
 };
 extern struct net_calls net;

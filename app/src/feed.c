@@ -1,11 +1,12 @@
 /* feed.c - lines for the driver display from a phone or a laptop, with nothing to tap in the car.
  *
- * The car is on the phone's (or the laptop's) Wi-Fi hotspot, so that device is the car's gateway. The app connects OUT to it,
- * port 8765, and reads text: one line of text per line on the display, as
+ * The app looks for a sender at port 8765 in two places: the car's gateway (the phone or laptop whose hotspot the car is on),
+ * and the devices on the car's own Wi-Fi when that is a small network (62 addresses at most). It connects OUT to the first
+ * that answers and reads text: one line of text per line on the display, as
  *     1:Hello
  *     3:Coffee in {time}
  * The number is the line, 1 to 4. A line that was fed stands in for the typed one until the sender goes away. Nothing is
- * listened for in the car and nothing is sent: the app only reads. The address is the gateway's and only a private one
+ * listened for in the car and nothing is sent: the app only reads. Only private addresses are called
  * (10.x, 172.16-31.x, 192.168.x), so the app never knocks at a mobile network's door.
  * tools/feed.py is a sender to try it with. */
 #include "app.h"
@@ -37,6 +38,7 @@ int net_start(void)
   net.bind = dll_function(w, "bind");
   net.listen = dll_function(w, "listen");
   net.error = dll_function(w, "WSAGetLastError");
+  net.mode = dll_function(w, "ioctlsocket");
   net.adapters = dll_function(h, "GetAdaptersInfo");
   net.ok = net.startup && net.socket && net.connect && net.recv && net.select && net.close && net.error && net.adapters;
   if (net.ok) { int r = net.startup(0x0202, room); LOG("[net] the network calls are there, started: %d", r); net.ok = r == 0; }
@@ -125,6 +127,66 @@ static void take(const char *s, int n)
   out();
 }
 
+static int private_one(u32 v)
+{
+  unsigned b0 = v & 255, b1 = v >> 8 & 255;
+  return v && (b0 == 10 || (b0 == 172 && (b1 & 0xF0) == 16) || (b0 == 192 && b1 == 168));
+}
+static u32 turned(u32 v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24; }
+
+/* Calls every place a sender may be at, all at once, and waits a second and a half for the first that answers.
+ * The socket to it, or ~0; "nobody" tells that there was no address to call at all. */
+static u32 call_out(char found[16], int *nobody)
+{
+  static unsigned long long room[8 * 80];
+  u32 ip[62], s[62], one = 1, none = 0, got = ~0u;
+  DWORD n = sizeof room;
+  int k = 0;
+  *nobody = 1;
+  if (net.adapters(room, &n)) return ~0u;
+  for (const u8 *a = (const u8 *)room; a; a = *(const u8 *const *)a) {
+    u32 own = net_ip((const char *)a + 432), mask = turned(net_ip((const char *)a + 448)), gate = net_ip((const char *)a + 472);
+    if (!private_one(own)) continue;
+    if (private_one(gate) && k < 62) ip[k++] = gate;
+    u32 hosts = ~mask, first = turned(own) & mask;
+    if (hosts < 3 || hosts > 63) continue;             /* a big network is not searched */
+    for (u32 v = first + 1; v < first + hosts && k < 62; v++) if (turned(v) != own && turned(v) != gate) ip[k++] = turned(v);
+  }
+  if (!k) return ~0u;
+  *nobody = 0;
+  struct { u32 count; u32 s[64]; } can = { 0, { 0 } }, failed = { 0, { 0 } };
+  for (int i = 0; i < k; i++) {
+    struct { short family; unsigned short port; u32 ip; char zero[8]; } to = { 2, 0x3D22 /* 8765 */, ip[i], { 0 } };
+    s[i] = net.socket(2, 1, 0);
+    if (s[i] == ~0u) continue;
+    net.mode(s[i], 0x8004667E, &one);                  /* FIONBIO: the call does not wait */
+    net.connect(s[i], &to, 16);
+    can.s[can.count++] = s[i];
+  }
+  failed = can;
+  const struct { long seconds, micro; } most = { 1, 500000 };
+  int r = can.count ? net.select(0, 0, &can, &failed, &most) : 0;
+  for (int i = 0; i < k; i++) {
+    if (s[i] == ~0u) continue;
+    int yes = 0;
+    for (u32 j = 0; r > 0 && j < can.count && j < 64; j++) if (can.s[j] == s[i]) yes = 1;
+    if (yes && got == ~0u) {
+      int at = 0;
+      got = s[i];
+      net.mode(got, 0x8004667E, &none);
+      for (int b = 0; b < 4; b++) {
+        unsigned v = ip[i] >> (8 * b) & 255;
+        if (v >= 100) found[at++] = (char)('0' + v / 100);
+        if (v >= 10) found[at++] = (char)('0' + v / 10 % 10);
+        found[at++] = (char)('0' + v % 10);
+        if (b < 3) found[at++] = '.';
+      }
+      found[at] = 0;
+    } else net.close(s[i]);
+  }
+  return got;
+}
+
 static DWORD feed_thread(void *unused)
 {
   static char got[600];
@@ -141,14 +203,11 @@ static DWORD feed_thread(void *unused)
     }
     if (!net_start()) { note(L"Feed: this unit has no network calls for an app.", 0); Sleep(3000); continue; }
     if (s == ~0u) {
-      struct { short family; unsigned short port; u32 ip; char zero[8]; } to = { 2, 0x3D22 /* 8765 */, 0, { 0 } };
-      if (!net_gateway(gate, &to.ip)) { note(L"Feed: the car is on no hotspot of a phone or a laptop.", 0); Sleep(3000); continue; }
-      note(L"Feed: looking for a sender at %s, port 8765.", gate);
-      s = net.socket(2, 1, 0);
-      if (s == ~0u) { LOG("[feed] no socket, error %d", net.error()); Sleep(3000); continue; }
-      if (net.connect(s, &to, 16)) {
-        LOG("[feed] nothing answers, error %d", net.error());
-        net.close(s); s = ~0u;
+      int nobody = 0;
+      if (!net.mode) { note(L"Feed: this unit has no network calls for an app.", 0); Sleep(3000); continue; }
+      s = call_out(gate, &nobody);
+      if (s == ~0u) {
+        note(nobody ? L"Feed: the car is on no Wi-Fi with a phone or a laptop." : L"Feed: looking for a sender on the car's Wi-Fi, port 8765.", 0);
         Sleep(3000);
         continue;
       }
