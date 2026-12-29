@@ -70,8 +70,8 @@ FULL = dict(layoutState=4, safeX=10, safeY=56, safeWidth=748, safeHeight=856, fr
 QTest.qWait(200)
 for i, t in enumerate(["Dash Text", "{time}  {date}", "Average {avg}", ""]): root.setProperty("typed%d" % i, t)      # as the program does at its start
 check("the program setting the lines is not typing", typed == [])
-tap("show"); tap("sound"); tap("full screen")
-check("on the home screen: Show, the car's sound, and the way to the keys", asked == [1, 3, "full"])
+tap("show"); tap("sound"); tap("full screen"); tap("feed")
+check("on the home screen: Show, the car's sound, the way to the keys, and the feed", asked == [1, 3, "full", 4])
 check("no keys there, and no line to choose", not find(root, "key:q").parentItem().parentItem().isVisible())
 save("tile")
 for k, v in FULL.items(): root.setProperty(k, v)

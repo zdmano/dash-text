@@ -442,7 +442,7 @@ elif STORY in ("diag", "diag-stick"):
                                                              "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "calling the gateway 192.168.43.1 at port 8765: 0",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.1.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.1.1, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     if STORY == "diag": check("no stick: the screen says so", "No USB stick" in rep)
     else: check("on the stick too", "Saved as dash-text-diag.txt" in rep and files.get("\\UH10\\dash-text-diag.txt") == files[DATA + "diag.txt"])

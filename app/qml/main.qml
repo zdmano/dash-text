@@ -102,13 +102,13 @@ Item {
             id: does
             visible: !plane.diag
             y: fields.y + fields.height + 10; spacing: 10
-            Btn { objectName: "show"; width: 200; fill: !plane.shown; label: plane.shown ? "Take off" : "Show"; onClicked: plane.asked(plane.shown ? 0 : 1) }
+            Btn { objectName: "show"; width: plane.full ? 200 : 150; fill: !plane.shown; label: plane.shown ? "Take off" : "Show"; onClicked: plane.asked(plane.shown ? 0 : 1) }
             Btn {
-                objectName: "sound"; width: plane.full ? 216 : 250; size: plane.full ? 17 : 20; off: plane.shown
+                objectName: "sound"; width: plane.full ? 216 : 220; size: 17; off: plane.shown
                 label: plane.take ? "Car's sound: taken" : "Car's sound: left alone"; onClicked: plane.asked(plane.take ? 3 : 2)
             }
-            Btn { objectName: "full screen"; visible: !plane.full; width: page.width - 470; size: 20; label: "Edit the lines"; onClicked: plane.fullScreenAsked() }
-            Btn { objectName: "feed"; visible: plane.full; width: 130; size: 20; fill: plane.feed; label: plane.feed ? "Feed: on" : "Feed: off"; onClicked: plane.asked(plane.feed ? 5 : 4) }
+            Btn { objectName: "full screen"; visible: !plane.full; width: page.width - 530; size: 19; label: "Full screen"; onClicked: plane.fullScreenAsked() }
+            Btn { objectName: "feed"; width: 130; size: 20; fill: plane.feed; label: plane.feed ? "Feed: on" : "Feed: off"; onClicked: plane.asked(plane.feed ? 5 : 4) }
             Btn { objectName: "diag"; visible: plane.full; width: 124; size: 20; label: "Diagnose"; onClicked: { plane.report = ""; plane.diag = true; plane.asked(6) } }
         }
 

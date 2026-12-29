@@ -22,8 +22,8 @@ then install **Dash Text** from the **Apps** tab. It is offered for IHU 3.1 and 
 
 ## Use
 
-1. Open **Dash Text**. On the home screen it shows the four lines, **Show**, and **Edit the lines**.
-2. **Edit the lines** opens the full screen with keys. Tap a line, type. These are replaced each time the lines are sent:
+1. Open **Dash Text**. On the home screen it shows the four lines, **Show**, and **Full screen**.
+2. **Full screen** opens the full screen with keys. Tap a line, type. These are replaced each time the lines are sent:
 
    | Typed | Shown as |
    |---|---|
@@ -43,7 +43,7 @@ Lines with `{time}` or the trip computer in them renew themselves: the app looks
 With the car on the Wi-Fi hotspot of a phone or a laptop, that device can write the lines.
 
 1. On the device, run a sender that waits at port 8765, for a try [`app/tools/feed.py`](app/tools/feed.py): `python feed.py`
-2. In the app's full screen, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
+2. In the app, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
 
 The app calls the hotspot's device (the car's gateway) and reads lines of text, each `<line 1 to 4>:<text>`:
 
