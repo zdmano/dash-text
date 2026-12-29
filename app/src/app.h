@@ -48,7 +48,8 @@ u32 feed_call(const u32 *ip, int k, u8 *how, int *why, int keep_it, int *which);
 void feed_ip_text(char to[16], u32 ip);
 void feed_over(wchar_t lines[LINES][LINE_MOST + 1]); /* puts the lines that were fed over the typed ones */
 void feed_note_get(wchar_t *to);                     /* 120 characters: what the feed does */
-extern volatile int feed_on, feed_count;             /* feed_count goes up whenever the note is new */
+extern volatile int feed_on, feed_count, feed_permit_state;       /* feed_permit_state: 0 not asked for, 1 in force, else Windows' refusal */
+extern volatile u32 feed_permit_code;             /* feed_count goes up whenever the note is new */
 
 /* diag.c: a report of what an app sees on this unit */
 void diag_run(void);

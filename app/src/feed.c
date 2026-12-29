@@ -12,7 +12,8 @@
 #include "app.h"
 
 struct net_calls net;
-volatile int feed_on, feed_count;
+volatile int feed_on, feed_count, feed_permit_state;
+volatile u32 feed_permit_code;
 static wchar_t note_now[120];
 static wchar_t fed[LINES][LINE_MOST + 1];
 static int has[LINES];
@@ -128,6 +129,77 @@ static void take(const char *s, int n)
   out();
 }
 
+/* ---- the unit's network filter (Windows Filtering Platform) turns back every call an app makes: connect gives 10013.
+ * While Feed is on, and only then, the app asks the filter for an exception: outgoing TCP to port 8765, nothing else, nothing
+ * incoming. It is a "dynamic" one, which Windows takes back by itself when the app closes its session or ends; nothing is
+ * written to the disk or the registry. It has to clear the unit's own block (flag 8), or that block still wins.
+ * That such an exception is what lets an app out is known from the Homebrew store's notes on the unit; the layouts are those
+ * of Windows' fwpmtypes.h for 32 bits. ---- */
+typedef struct { u32 a; unsigned short b, c; u8 d[8]; } guid;
+typedef struct { u32 type; union { u32 number; const void *pointer; } v; } fw_value;      /* 1: 8 bits, 2: 16 bits, 4: points at 64 bits */
+typedef struct { guid field; u32 match; fw_value value; } fw_condition;
+typedef struct { guid key; const wchar_t *name, *text; u32 flags, wait, process; const void *sid; const wchar_t *user; int kernel; } fw_session;
+typedef struct { guid key; const wchar_t *name, *text; u32 flags; const void *provider; u32 blob[2]; unsigned short weight, pad; } fw_sublayer;
+typedef struct {
+  guid key; const wchar_t *name, *text; u32 flags; const void *provider; u32 blob[2];
+  guid layer, sublayer; fw_value weight; u32 conditions; const fw_condition *condition; u32 action; guid callout;
+  u32 pad; u32 context[4]; void *reserved; u32 pad2; u32 id[2]; fw_value effective;
+} fw_filter;
+_Static_assert(sizeof(fw_condition) == 28 && sizeof(fw_session) == 48 && sizeof(fw_sublayer) == 44 && sizeof(fw_filter) == 152, "fwpmtypes.h");
+_Static_assert(__builtin_offsetof(fw_filter, weight) == 72 && __builtin_offsetof(fw_filter, action) == 88 && __builtin_offsetof(fw_filter, id) == 136, "fwpmtypes.h");
+
+static void permit(int on)
+{
+  static const guid connect_v4 = { 0xc38d57d1, 0x05a7, 0x4c33, { 0x90, 0x4f, 0x7f, 0xbc, 0xee, 0xe6, 0x0e, 0x82 } };      /* FWPM_LAYER_ALE_AUTH_CONNECT_V4 */
+  static const guid protocol = { 0x3971ef2b, 0x623e, 0x4f9a, { 0x8c, 0xb1, 0x6e, 0x79, 0xb8, 0x06, 0xb9, 0xa7 } };        /* FWPM_CONDITION_IP_PROTOCOL */
+  static const guid remote_port = { 0xc35a604d, 0xd22b, 0x4e1a, { 0x91, 0xb4, 0x68, 0xf6, 0x74, 0xee, 0x67, 0x4b } };     /* FWPM_CONDITION_IP_REMOTE_PORT */
+  static const guid ours = { 0x7d1c5e02, 0x44a7, 0x4f3b, { 0x9b, 0x60, 0x44, 0x41, 0x53, 0x48, 0x54, 0x58 } };
+  static const u32 high[2] = { 0xffffffffu, 0xffffffffu };
+  static HANDLE engine;
+  static u32 (*open)(const wchar_t *, u32, void *, const fw_session *, HANDLE *), (*close)(HANDLE);
+  static u32 (*sublayer)(HANDLE, const fw_sublayer *, void *), (*filter)(HANDLE, const fw_filter *, void *, u32 *);
+  static int looked;
+  if (!looked) {
+    looked = 1;
+    HANDLE m = dll_load(L"fwpuclnt.dll");
+    open = dll_function(m, "FwpmEngineOpen0"); close = dll_function(m, "FwpmEngineClose0");
+    sublayer = dll_function(m, "FwpmSubLayerAdd0"); filter = dll_function(m, "FwpmFilterAdd0");
+  }
+  if (!open || !close || !sublayer || !filter) { feed_permit_state = on ? 2 : 0; feed_permit_code = 0; return; }
+  if (!on) {
+    if (engine) { u32 r = close(engine); LOG("[feed] the filter's exception is given back: %x", r); engine = 0; }
+    feed_permit_state = 0;
+    return;
+  }
+  if (engine) return;
+  fw_session s;
+  fw_sublayer l;
+  fw_filter f;
+  fw_condition c[2];
+  u32 id[2] = { 0, 0 };
+  memset(&s, 0, sizeof s); memset(&l, 0, sizeof l); memset(&f, 0, sizeof f); memset(c, 0, sizeof c);
+  s.name = s.text = L"Dash Text feed"; s.flags = 1;     /* FWPM_SESSION_FLAG_DYNAMIC: gone with the session */
+  u32 r = open(0, 10 /* RPC_C_AUTHN_WINNT */, 0, &s, &engine);
+  if (r) { engine = 0; feed_permit_state = 2; feed_permit_code = r; LOG("[feed] the filter cannot be asked: %x", r); return; }
+  l.key = ours; l.name = l.text = L"Dash Text feed"; l.weight = 0xffff;
+  r = sublayer(engine, &l, 0);
+  if (r == 0x80320009u) r = 0;                         /* it is there already */
+  if (!r) {
+    c[0].field = protocol; c[0].value.type = 1; c[0].value.v.number = 6;             /* TCP */
+    c[1].field = remote_port; c[1].value.type = 2; c[1].value.v.number = 8765;
+    f.name = f.text = L"Dash Text feed: outgoing TCP to port 8765";
+    f.flags = 8;                                       /* FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT */
+    f.layer = connect_v4; f.sublayer = ours;
+    f.weight.type = 4; f.weight.v.pointer = high;
+    f.conditions = 2; f.condition = c;
+    f.action = 0x1002;                                 /* FWP_ACTION_PERMIT */
+    r = filter(engine, &f, 0, id);
+  }
+  LOG("[feed] the filter's exception for outgoing TCP to port 8765: %x, number %u", r, id[0]);
+  if (r) { close(engine); engine = 0; feed_permit_state = 2; feed_permit_code = r; }
+  else feed_permit_state = 1;
+}
+
 static int private_one(u32 v)
 {
   unsigned b0 = v & 255, b1 = v >> 8 & 255;
@@ -227,9 +299,11 @@ static DWORD feed_thread(void *unused)
     if (!feed_on) {
       if (s != ~0u) { net.close(s); s = ~0u; }
       drop(); note(L"", 0);
+      permit(0);
       Sleep(300);
       continue;
     }
+    permit(1);
     if (!net_start()) { note(L"Feed: this unit has no network calls for an app.", 0); Sleep(3000); continue; }
     if (s == ~0u) {
       int nobody = 0;

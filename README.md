@@ -59,6 +59,16 @@ back and the app looks for it again. The choice is kept for the next start.
 - It calls private addresses only (10.x, 172.16-31.x, 192.168.x), so never a mobile network.
 - Any device on that Wi-Fi that waits at port 8765 can put text on your driver display. Switch Feed off on a Wi-Fi you share.
 
+### The exception in the unit's network filter (from 1.5.0, not yet confirmed in a car)
+
+The unit's own network filter turns back every call an app makes (Windows error 10013). So while Feed is on, and only then,
+the app asks that filter for one exception: **outgoing TCP to port 8765**. Know what that means before you switch Feed on:
+
+- It overrides a block Volvo put there, for that one port. While Feed is on, any program on the head unit can call out to port 8765.
+- Nothing incoming is opened, and no other port.
+- It is a temporary ("dynamic") one: Windows takes it back when Feed is switched off or the app ends. Nothing is written to the disk or the registry.
+- **Diagnose** says whether it is in force, and Windows' answer if it was refused.
+
 ## Diagnose: what an app sees on this unit
 
 **Diagnose** in the full screen makes a report and shows it: Windows' version and memory, the storage that is mounted, the networks
@@ -121,7 +131,8 @@ with what the DLLs of an IHU 3.2 export.
 
 The feed's stories: the network is not touched while Feed is off; the gateway is called at port 8765 and only when its address is
 private; fed lines stand in for the typed ones and a new one is sent with nothing tapped; nothing is ever sent into the network;
-a sender going away brings the typed lines back. The report's: every part is there, settings are opened for reading only, and
+a sender going away brings the typed lines back. The filter is asked for one thing only, outgoing TCP to port 8765 in a
+dynamic session, when Feed goes on, and the session is closed when Feed goes off. The report's: every part is there, settings are opened for reading only, and
 it is written to the app's folder and a stick and nowhere else.
 
 **They cannot show that a car answers as the stand-ins do.**

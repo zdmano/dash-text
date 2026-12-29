@@ -100,6 +100,7 @@ net, wire, sender = [], [], STORY != "feed-far"          # every network call; w
 GATE = "100.64.0.1" if STORY == "feed-far" else "" if STORY == "feed-own" else "198.18.48.17" if STORY == "feed-bridge" else "192.168.43.1"
 OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("198.18.34.1", "255.255.0.0") if STORY == "feed-bridge" else ("192.168.43.7", "255.255.255.0")
 SENDER = bytes([192, 168, 55, 6]) if STORY in ("feed-own", "feed-bridge") else bytes([192, 168, 43, 1])
+wall = []                                                # what was asked of the unit's network filter
 called, waits = {}, set()                                # where each socket was told to call; the sockets that do not wait
 ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STORY == "diag-stick" else [])
 REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
@@ -195,6 +196,17 @@ def call_of(n):
     elif n == "getsockopt": assert arg(1) == 0xFFFF and arg(2) == 0x1007; w32(arg(3), 10061)
     elif n == "CeGetCallerTrust": r = 2
     elif n == "OpenProcess": r = 55
+    elif n == "FwpmEngineOpen0": assert arg(1) == 10 and u32(arg(3) + 24) == 1, "the session is not a dynamic one"; w32(arg(4), 0x7A00); wall.append(("open", len(net)))
+    elif n == "FwpmSubLayerAdd0": assert arg(0) == 0x7A00 and u32(arg(1) + 40) & 0xFFFF == 0xFFFF
+    elif n == "FwpmFilterAdd0":
+        f = arg(1); c = u32(f + 84)
+        assert arg(0) == 0x7A00 and u32(f + 24) == 8 and u32(f + 88) == 0x1002 and u32(f + 80) == 2
+        assert bytes(uc.mem_read(f + 40, 16)) == bytes.fromhex("d1578dc3a705334c904f7fbceee60e82"), "not the layer of outgoing connections"
+        assert u32(c + 20) == 1 and u32(c + 24) == 6 and u32(c + 28 + 20) == 2 and u32(c + 28 + 24) == 8765 and u32(c + 16) == 0 and u32(c + 28 + 16) == 0
+        assert bytes(uc.mem_read(c, 4)) == bytes.fromhex("2bef7139") and bytes(uc.mem_read(c + 28, 4)) == bytes.fromhex("4d605ac3")
+        wall.append(("permit tcp 8765",)); w32(arg(3), 77, 0)
+    elif n == "FwpmEngineClose0": assert arg(0) == 0x7A00; wall.append(("closed",))
+    elif n.startswith("Fwpm"): raise AssertionError("more is asked of the filter than one exception")
     elif n == "send": raise AssertionError("the app sends something into the network")
     elif n == "GetAdaptersInfo":
         a = bytearray(640); a[268:272] = b"WLAN"; a[416:420] = struct.pack("<I", 71); a[432:432 + len(OWN)] = OWN.encode(); a[448:448 + len(MASK)] = MASK.encode(); a[472:472 + len(GATE)] = GATE.encode()
@@ -434,8 +446,9 @@ elif STORY == "no-dim":
     tap(1); advance(1000); check("a unit without the call: nothing is sent, nothing asked, and the screen says so", not car and props["shown"] == 0 and "does not let" in props["note"])
 elif STORY == "noqml": check("Rescue.qml comes", sources[-1].endswith("Rescue.qml"))
 elif STORY == "feed":
-    check("off at first: the network is not touched", not net and props["feed"] == 0)
+    check("off at first: the network and its filter are not touched", not net and not wall and props["feed"] == 0)
     tap(4); advance(1500)
+    check("Feed on: one exception is asked of the filter before the first call, for outgoing TCP to port 8765: %s" % wall, wall == [("open", 1), ("permit tcp 8765",)] or wall == [("open", 0), ("permit tcp 8765",)])
     check("Feed: the app calls the car's gateway at port 8765: %s" % [c for c in net if c[0] == "connect"], [c for c in net if c[0] == "connect"] == [("connect", bytes([2, 0, 0x22, 0x3D, 192, 168, 43, 1]))])
     check("the screen says so: %s" % props["feedNote"], props["feed"] == 1 and "connected to 192.168.43.1" in props["feedNote"])
     wire.append(b"1:Hello\r\n3:Caf\xc3\xa9 {time}\n9:no\njunk\n4:half"); tap(1); advance(1500)
@@ -447,7 +460,7 @@ elif STORY == "feed":
     wire.append(None); advance(2500)
     check("the sender goes away: the typed lines are back, and the app looks again", last() == FIRST and len([c for c in net if c[0] == "connect"]) >= 2)
     boot(); advance(1500); check("the choice is kept for the next start", props["feed"] == 1)
-    tap(5); advance(1000); n = len(net); advance(8000); check("off: the network is left alone", len(net) == n and props["feed"] == 0 and props["feedNote"] == "")
+    tap(5); advance(1000); n = len(net); advance(8000); check("off: the network is left alone, and the exception is given back: %s" % wall[-1:], len(net) == n and props["feed"] == 0 and props["feedNote"] == "" and wall[-1] == ("closed",) and wall.count(("permit tcp 8765",)) == 2)
 elif STORY == "feed-own":
     tap(4); advance(2500)
     to = sorted(c[1][7] for c in net if c[0] == "connect")
@@ -459,7 +472,7 @@ elif STORY == "feed-bridge":
     to = sorted(c[1][4:] for c in net if c[0] == "connect")
     check("on the car's inner network the usual hotspot addresses and the devices of the car's Wi-Fi are called: %d" % len(to), to == sorted([bytes([172, 20, 10, 1]), bytes([192, 168, 2, 1]), bytes([192, 168, 3, 1]), bytes([192, 168, 43, 1])] + [bytes([192, 168, 55, v]) for v in range(2, 15)]))
     check("and the sender is found: %s" % props["feedNote"], "connected to 192.168.55.6" in props["feedNote"])
-    tap(6); advance(2500); rep = props.get("report", ""); check("the report tells who answered, and Windows' reason for the others", "17 places" in rep and "ANSWERED, a sender is there: 1, 192.168.55.6" in rep and "turned back with Windows error 10061: 16, 172.20.10.1" in rep)
+    tap(6); advance(2500); rep = props.get("report", ""); check("the report tells who answered, and Windows' reason for the others", "port 8765: IN FORCE" in rep and "17 places" in rep and "ANSWERED, a sender is there: 1, 192.168.55.6" in rep and "turned back with Windows error 10061: 16, 172.20.10.1" in rep)
 elif STORY == "feed-far":
     tap(4); advance(4000)
     check("a gateway that is not a private address is never called, nor a big network searched", not [c for c in net if c[0] in ("connect", "socket")] and "no Wi-Fi" in props["feedNote"])
@@ -468,10 +481,10 @@ elif STORY in ("diag", "diag-stick"):
     rep = props.get("report", "")
     if "-v" in sys.argv: print(rep)
     check("the report has its parts", all(x in rep for x in ("== Windows", "version 7.0 build 2824", "4 cores", "1200 of 2000 MB free", "\\HDD3  mounted, 9000 of 17000 MB free", "\\Windows  folder",
-                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
+                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "exception for outgoing TCP to port 8765: not asked for", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.4.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.5.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)

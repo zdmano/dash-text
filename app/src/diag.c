@@ -101,6 +101,8 @@ static void network(void)
   int k = feed_places(place), which = 0;
   (void)gate; (void)ip;
   if (!k) { ADD(L"the feed has no place to call: no private gateway, no small private network, not on the car's inner network"); return; }
+  ADD(L"the filter's exception for outgoing TCP to port 8765: %s (Windows' answer 0x%x). It is asked for while Feed is on.",
+      feed_permit_state == 1 ? L"IN FORCE" : feed_permit_state ? L"refused" : L"not asked for", feed_permit_state == 2 ? feed_permit_code : 0);
   static int why[62];
   feed_call(place, k, how, why, 0, &which);
   ADD(L"the feed's calls at port 8765, %d places, 1.5 s:", k);
