@@ -1,0 +1,242 @@
+/* diag.c - a report of what an app sees on this unit, for finding out what apps can do.
+ *
+ * It only reads: Windows' version and memory, the storage that is mounted, the networks and their addresses (no hardware
+ * address), whether an app gets a socket, the firewall's settings, the programs that run, and the trip computer's raw numbers.
+ * No name, phone book, destination, Wi-Fi password or car number is read. The report is shown on the screen and written to
+ * the app's own folder and, if a USB stick is in, to dash-text-diag.txt on it. */
+#include "app.h"
+
+enum { MOST = 14000 };
+wchar_t diag_report[MOST + 700];
+volatile int diag_count, diag_busy;
+static int at;
+
+#define ADD(f, ...) do { if (at < MOST) at += wsprintfW(diag_report + at, f L"\n", ##__VA_ARGS__); } while (0)
+
+static const wchar_t *wide(const char *s, int most)     /* four at a time may be in use */
+{
+  static wchar_t w[4][64];
+  static int which;
+  wchar_t *t = w[which++ & 3];
+  int i = 0;
+  if (most > 63) most = 63;
+  for (; s[i] && i < most; i++) t[i] = (u8)s[i] >= 32 && (u8)s[i] < 127 ? (wchar_t)s[i] : L'?';
+  t[i] = 0;
+  return t;
+}
+
+static unsigned megabytes(unsigned long long bytes) { return (unsigned)(bytes >> 20); }
+
+static void windows(HANDLE core)
+{
+  struct { DWORD size, major, minor, build, platform; wchar_t more[128]; } v = { sizeof v };
+  struct { unsigned short arch, reserved; DWORD page; void *low, *high; DWORD mask, count, type, grain; unsigned short level, revision; } s = { 0 };
+  struct { DWORD size, load, all, free, page_all, page_free, room_all, room_free; } m = { sizeof m };
+  int (*version)(void *) = dll_function(core, "GetVersionExW");
+  void (*system)(void *) = dll_function(core, "GetSystemInfo");
+  void (*memory)(void *) = dll_function(core, "GlobalMemoryStatus");
+  ADD(L"== Windows");
+  if (version && version(&v)) ADD(L"version %u.%u build %u, platform %u %s", v.major, v.minor, v.build, v.platform, v.more);
+  if (system) { system(&s); ADD(L"processor: architecture %u, level %u, revision 0x%x, %u cores, page %u", s.arch, s.level, s.revision, s.count, s.page); }
+  if (memory) { memory(&m); ADD(L"memory: %u of %u MB free, %u percent in use; this program may use %u MB of addresses", m.free >> 20, m.all >> 20, m.load, m.room_all >> 20); }
+  ADD(L"running for %u s; the app's folder is %s", GetTickCount() / 1000u, g_data);
+}
+
+typedef struct { DWORD attributes; DWORD times[6]; DWORD high, low, id; wchar_t name[260]; } found;
+
+static int sticks;
+static wchar_t stick[4][8];
+
+static void storage(HANDLE core)
+{
+  static found f;
+  int (*next)(HANDLE, void *) = dll_function(core, "FindNextFileW");
+  int (*room)(const wchar_t *, unsigned long long *, unsigned long long *, unsigned long long *) = dll_function(core, "GetDiskFreeSpaceExW");
+  int (*done)(HANDLE) = dll_function(core, "FindClose");
+  HANDLE (*first)(const wchar_t *, void *) = dll_function(core, "FindFirstFileW");
+  ADD(L"== Storage (the folders at the top; a mounted one with its room)");
+  sticks = 0;
+  if (!first || !next || !done) return;
+  HANDLE h = first(L"\\*", &f);
+  if (h == INVALID_HANDLE_VALUE) { ADD(L"the top folder cannot be listed, error %u", GetLastError()); return; }
+  for (int n = 0; n < 60; n++) {
+    f.name[80] = 0;
+    if (f.attributes & 0x10) {
+      wchar_t path[90];
+      unsigned long long mine = 0, all = 0, free = 0;
+      wsprintfW(path, L"\\%s", f.name);
+      if ((f.attributes & 0x100) && room && room(path, &mine, &all, &free)) ADD(L"\\%s  mounted, %u of %u MB free", f.name, megabytes(free), megabytes(all));
+      else ADD(L"\\%s  %s", f.name, f.attributes & 0x100 ? L"mounted" : L"folder");
+      if (f.name[0] == L'U' && f.name[1] == L'H' && !f.name[4] && sticks < 4) wsprintfW(stick[sticks++], L"\\%s", f.name);
+    }
+    if (!next(h, &f)) break;
+  }
+  done(h);
+}
+
+static void network(void)
+{
+  static unsigned long long room[8 * 80];
+  DWORD n = sizeof room;
+  char gate[16];
+  u32 ip = 0;
+  ADD(L"== Network");
+  if (!net_start()) { ADD(L"this unit has no network calls for an app"); return; }
+  DWORD r = net.adapters(room, &n);
+  if (r) ADD(L"the networks cannot be listed: %u", r);
+  else for (const u8 *a = (const u8 *)room; a; a = *(const u8 *const *)a)
+    ADD(L"%s: type %u, addresses given by the network: %u, address %s mask %s gateway %s", wide((const char *)a + 268, 40), *(const u32 *)(a + 416), *(const u32 *)(a + 420),
+        wide((const char *)a + 432, 15), wide((const char *)a + 448, 15), wide((const char *)a + 472, 15));
+  u32 s = net.socket(2, 1, 0);
+  ADD(L"a socket for an app: %s (error %d)", s != ~0u ? L"yes" : L"no", s != ~0u ? 0 : net.error());
+  if (s == ~0u) return;
+  if (net.bind && net.listen) {                        /* whether the app may wait for a caller at all; nobody is let in, it is closed at once */
+    struct { short family; unsigned short port; u32 ip; char zero[8]; } here = { 2, 0x3D22, 0, { 0 } };
+    int b = net.bind(s, &here, 16), be = b ? net.error() : 0, l = b ? -1 : net.listen(s, 1), le = l ? net.error() : 0;
+    ADD(L"waiting at port 8765: bind %d (error %d), listen %d (error %d)", b, be, l, le);
+  }
+  net.close(s);
+  if (net_gateway(gate, &ip)) {
+    struct { short family; unsigned short port; u32 ip; char zero[8]; } to = { 2, 0x3D22, ip, { 0 } };
+    u32 t0 = GetTickCount();
+    s = net.socket(2, 1, 0);
+    int c = s == ~0u ? -1 : net.connect(s, &to, 16), ce = c ? net.error() : 0;
+    ADD(L"calling the gateway %s at port 8765: %d (error %d) after %u ms; 0 is a sender that answered, error 10061 a device that is there without one", wide(gate, 15), c, ce, GetTickCount() - t0);
+    if (s != ~0u) net.close(s);
+  } else ADD(L"no gateway with a private address: the car is on no hotspot");
+}
+
+static int lines_left;
+static struct {
+  long (*open)(HANDLE, const wchar_t *, DWORD, DWORD, HANDLE *), (*close)(HANDLE);
+  long (*key)(HANDLE, DWORD, wchar_t *, DWORD *, DWORD *, wchar_t *, DWORD *, void *);
+  long (*value)(HANDLE, DWORD, wchar_t *, DWORD *, DWORD *, DWORD *, void *, DWORD *);
+} reg;
+
+static void settings(HANDLE parent, const wchar_t *name, int depth)
+{
+  static const wchar_t *const lead[4] = { L"", L"  ", L"    ", L"      " };
+  HANDLE k = 0;
+  if (reg.open(parent, name, 0, 0, &k)) { if (!depth) ADD(L"%s: there is none", name); return; }
+  ADD(L"%s[%s]", lead[depth], name);
+  for (DWORD i = 0; i < 40 && lines_left > 0; i++, lines_left--) {
+    wchar_t n[80];
+    union { DWORD number; wchar_t text[100]; u8 bytes[200]; } d;
+    DWORD nn = 80, dn = sizeof d - 2, type = 0;
+    memset(&d, 0, sizeof d);
+    long r = reg.value(k, i, n, &nn, 0, &type, &d, &dn);
+    if (r == 234) { ADD(L"%s  %s: longer than is read here", lead[depth], n); continue; }
+    if (r) break;
+    n[79] = 0; d.text[60] = 0;
+    if (type == 4) ADD(L"%s  %s = %u (0x%x)", lead[depth], n, d.number, d.number);
+    else if (type == 1 || type == 7) ADD(L"%s  %s = \"%s\"", lead[depth], n, d.text);
+    else ADD(L"%s  %s: %u bytes of type %u, first 0x%x", lead[depth], n, dn, type, d.number);
+  }
+  for (DWORD i = 0; depth < 3 && i < 30 && lines_left > 0; i++) {
+    wchar_t n[80];
+    DWORD nn = 80;
+    if (reg.key(k, i, n, &nn, 0, 0, 0, 0)) break;
+    n[79] = 0;
+    settings(k, n, depth + 1);
+  }
+  reg.close(k);
+}
+
+static void firewall(HANDLE core)
+{
+  reg.open = dll_function(core, "RegOpenKeyExW");
+  reg.close = dll_function(core, "RegCloseKey");
+  reg.key = dll_function(core, "RegEnumKeyExW");
+  reg.value = dll_function(core, "RegEnumValueW");
+  ADD(L"== Firewall settings (HKEY_LOCAL_MACHINE)");
+  if (!reg.open || !reg.close || !reg.key || !reg.value) return;
+  lines_left = 90;
+  settings((HANDLE)0x80000002u, L"Comm\\Firewall", 0);
+  if (lines_left <= 0) ADD(L"... and more");
+}
+
+static void programs(void)
+{
+  static struct { DWORD size, usage, id, heap, module, threads, parent; long priority; DWORD flags; wchar_t name[260]; DWORD base, key; } p;
+  HANDLE t = dll_load(L"toolhelp.dll");
+  HANDLE (*shot)(DWORD, DWORD) = dll_function(t, "CreateToolhelp32Snapshot");
+  int (*first)(HANDLE, void *) = dll_function(t, "Process32First"), (*next)(HANDLE, void *) = dll_function(t, "Process32Next");
+  int (*done)(HANDLE) = dll_function(t, "CloseToolhelp32Snapshot");
+  ADD(L"== Programs that run (threads)");
+  if (!shot || !first || !next || !done) return;
+  HANDLE h = shot(2, 0);
+  if (h == INVALID_HANDLE_VALUE) { ADD(L"they cannot be listed, error %u", GetLastError()); return; }
+  wchar_t row[200];
+  int k = 0, n = 0;
+  p.size = sizeof p;
+  for (int ok = first(h, &p); ok && n < 90; ok = next(h, &p), n++) {
+    p.name[40] = 0;
+    k += wsprintfW(row + k, L"%s (%u)  ", p.name, p.threads);
+    if (k > 90) { ADD(L"%s", row); k = 0; }
+    p.size = sizeof p;
+  }
+  if (k) ADD(L"%s", row);
+  ADD(L"%d programs", n);
+  done(h);
+}
+
+static void car(void)
+{
+  int unit = -1, avg = dim_use(0, &unit), now = dim_use(1, &unit);
+  ADD(L"== What the app has from the car");
+  ADD(L"trip computer, raw: average %d, current %d, unit %d (the lines show tenths, and l/100 km when the unit is 0)", avg, now, unit);
+  ADD(L"driver display: lines shown %d, the car's sound is the app's %d, it is asked for %d, the car drives %d, feed %d", dim_on, dim_sound, dim_take, dim_drives, feed_on);
+}
+
+static int utf8(char *to, const wchar_t *t)
+{
+  int n = 0;
+  for (; *t; t++) {
+    unsigned c = *t;
+    if (c == L'\n') to[n++] = '\r';
+    if (c < 0x80) to[n++] = (char)c;
+    else if (c < 0x800) { to[n++] = (char)(0xC0 | c >> 6); to[n++] = (char)(0x80 | (c & 63)); }
+    else { to[n++] = (char)(0xE0 | c >> 12); to[n++] = (char)(0x80 | (c >> 6 & 63)); to[n++] = (char)(0x80 | (c & 63)); }
+  }
+  return n;
+}
+
+static DWORD diag_thread(void *unused)
+{
+  static char bytes[(MOST + 700) * 3];
+  struct { unsigned short year, month, weekday, day, hour, minute, second, ms; } c;
+  HANDLE core = dll_load(L"coredll.dll");
+  (void)unused;
+  at = 0;
+  GetLocalTime(&c);
+  ADD(L"Dash Text %s, report of %u.%u.%u %u:%02u", APP_VERSION, c.day, c.month, c.year, c.hour, c.minute);
+  windows(core);
+  storage(core);
+  network();
+  firewall(core);
+  programs();
+  car();
+  wchar_t path[320];
+  int n = utf8(bytes, diag_report);
+  wsprintfW(path, L"%sdiag.txt", g_data);
+  int ok = keep(path, bytes, (DWORD)n), on_stick = 0;
+  for (int i = 0; i < sticks; i++) {
+    wsprintfW(path, L"%s\\dash-text-diag.txt", stick[i]);
+    if (keep(path, bytes, (DWORD)n)) { on_stick = 1; break; }
+  }
+  LOG("[diag] the report: %d characters, in the app's folder %d, on a stick %d", at, ok, on_stick);
+  if (on_stick) ADD(L"== Saved as %s on the USB stick.", path + 6);
+  else ADD(L"== No USB stick to save it on. Put one in and tap Diagnostics again.");
+  diag_count++;
+  diag_busy = 0;
+  return 0;
+}
+
+void diag_run(void)
+{
+  DWORD id;
+  if (diag_busy) return;
+  diag_busy = 1;
+  HANDLE h = CreateThread(0, 0x40000, diag_thread, 0, 0x10000, &id);
+  if (h) CloseHandle(h); else { diag_busy = 0; LOG("[diag] the thread cannot be started, error %u", GetLastError()); }
+}

@@ -26,6 +26,29 @@ void dim_line(int which, const wchar_t *text);       /* a line was typed */
 void dim_ask(int what);                              /* 1: show; 0: take it off; 2, 3: the car's sound is to be asked for, or not */
 extern volatile int dim_on, dim_sound, dim_take, dim_drives;    /* shown; the car's sound is ours; it is asked for; the car drives */
 extern const wchar_t *volatile dim_note;             /* what the screen is to say */
+int dim_use(int current, int *unit);                 /* the trip computer's number as the unit has it; -1: none */
+
+/* feed.c: lines from a phone or a laptop on the same Wi-Fi */
+struct net_calls {
+  int ok;
+  int (*startup)(int, void *), (*connect)(u32, const void *, int), (*recv)(u32, char *, int, int), (*select)(int, void *, void *, void *, const void *);
+  int (*close)(u32), (*bind)(u32, const void *, int), (*listen)(u32, int), (*error)(void);
+  u32 (*socket)(int, int, int);
+  DWORD (*adapters)(void *, DWORD *);
+};
+extern struct net_calls net;
+int net_start(void);                                 /* 1: the unit's network calls are there */
+int net_gateway(char text[16], u32 *ip);             /* 1: the car is on a network with a private gateway */
+void feed_start(void);                               /* reads the saved choice, starts the thread */
+void feed_ask(int on);
+void feed_over(wchar_t lines[LINES][LINE_MOST + 1]); /* puts the lines that were fed over the typed ones */
+void feed_note_get(wchar_t *to);                     /* 120 characters: what the feed does */
+extern volatile int feed_on, feed_count;             /* feed_count goes up whenever the note is new */
+
+/* diag.c: a report of what an app sees on this unit */
+void diag_run(void);
+extern wchar_t diag_report[];
+extern volatile int diag_count, diag_busy;           /* diag_count goes up when a report is done */
 #ifdef __cplusplus
 }
 #endif

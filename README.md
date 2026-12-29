@@ -5,9 +5,10 @@ installed with the Homebrew store ([SPAppstore](https://github.com/aaayd/SPAppst
 
 ![The app on the centre screen: four lines, Show, and the keys](docs/app.png)
 
-> [!CAUTION]
-> **Version 1.0.0 has not been in a car yet.** It was built, and its program file was run in an ARM emulator against stand-ins
-> for the unit (see [Tests](#tests)). Whether a car shows the lines is what the first try will tell. Use it at your own risk.
+> [!NOTE]
+> **Typed lines are known to show in a car** (version 1.0.0, a 2018 XC90 with IHU 3.2). **The feed and the diagnostics report of
+> 1.1.0 have not been in a car yet**: they were run in an ARM emulator against stand-ins for the unit (see [Tests](#tests)).
+> Use it at your own risk.
 
 ## Install
 
@@ -35,6 +36,36 @@ then install **Dash Text** from the **Apps** tab. It is offered for IHU 3.1 and 
 
 The lines are kept for the next start. Keys work only while the car stands; Show and Take off always do.
 
+Lines with `{time}` or the trip computer in them renew themselves: the app looks five times a second and sends them when they change.
+
+## Feed: lines from a phone or a laptop, with nothing to tap
+
+With the car on the Wi-Fi hotspot of a phone or a laptop, that device can write the lines.
+
+1. On the device, run a sender that waits at port 8765, for a try [`app/tools/feed.py`](app/tools/feed.py): `python feed.py`
+2. In the app's full screen, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
+
+The app calls the hotspot's device (the car's gateway) and reads lines of text, each `<line 1 to 4>:<text>`:
+
+```
+1:Hello from the phone
+3:Coffee in {time}
+```
+
+A fed line stands in for the typed one and is on the display within a second. When the sender goes away the typed lines are
+back and the app looks for it again. The choice is kept for the next start.
+
+- The app only calls out and only reads: it waits for nobody in the car and sends nothing.
+- It calls the gateway only when that has a private address (10.x, 172.16-31.x, 192.168.x), so never a mobile network.
+- Whoever runs the hotspot's device decides what is on your driver display. Use your own.
+
+## Diagnose: what an app sees on this unit
+
+**Diagnose** in the full screen makes a report and shows it: Windows' version and memory, the storage that is mounted, the networks
+and their addresses, whether an app gets a socket and may wait at a port, the firewall's settings, the programs that run, and
+the trip computer's raw numbers. It only reads. With a USB stick in, the report is also written to `dash-text-diag.txt` on it.
+It holds no name, phone book, destination or password, but it does hold the car's network addresses: look at it before you pass it on.
+
 ## What it does to the car, and what not
 
 - The driver display has a place for the title and artist of what plays. The unit lets every app with a tile fill it, and the
@@ -42,12 +73,12 @@ The lines are kept for the next start. Keys work only while the car stands; Show
   or your phone is silent while the lines are up.** Choose another source and the car shows that one again; the app notices and stops.
 - **Car's sound: left alone** sends the lines without asking. The car may then not show them at all. It is there to find out.
 - Nothing else is touched: not the dials, not the map, no warning, no setting of the car. Nothing is written outside the app's own
-  folder. Nothing of the app runs unless it is opened.
+  folder, but for the diagnostics report on a USB stick when you ask for it. Nothing of the app runs unless it is opened.
 - With the 8-inch driver display the place may be smaller or show fewer lines.
 
 ## What it cannot show
 
-**Oil and coolant temperature are not there to read.** The head unit's own programs know the engine oil *level* and nothing of
+**Oil and coolant temperature and the battery's voltage are not there to read.** (The unit's hidden service menu gets the voltage by asking the car-side processor for it; this app asks that processor nothing.) The head unit's own programs know the engine oil *level* and nothing of
 either temperature; those stay in the engine's and the driver display's own computers. What an app can read without touching the
 car's networks is what the head unit is told for its own screens: the trip computer's consumption (used here), the clock,
 units, doors, windows and tyres.
@@ -85,6 +116,11 @@ the sound stops the app without a further call; Take off sends empty lines and g
 is touched before Show; nothing is written outside the app's folder. Every name the program looks up was also compared
 with what the DLLs of an IHU 3.2 export.
 
+The feed's stories: the network is not touched while Feed is off; the gateway is called at port 8765 and only when its address is
+private; fed lines stand in for the typed ones and a new one is sent with nothing tapped; nothing is ever sent into the network;
+a sender going away brings the typed lines back. The report's: every part is there, settings are opened for reading only, and
+it is written to the app's folder and a stick and nowhere else.
+
 **They cannot show that a car answers as the stand-ins do.**
 
 ## What is where
@@ -92,6 +128,8 @@ with what the DLLs of an IHU 3.2 export.
 | | |
 |---|---|
 | [`app/src/dim.c`](app/src/dim.c) | the lines, the car's sound, the trip computer: **the part to read** |
+| [`app/src/feed.c`](app/src/feed.c), [`app/tools/feed.py`](app/tools/feed.py) | the feed, and a sender to try it with |
+| [`app/src/diag.c`](app/src/diag.c) | the diagnostics report |
 | `app/src/main.cpp`, `shell.cpp` | the program's start; its window and tile on the centre screen |
 | `app/qml/` | the app's screen and keys |
 | `app/ihu/`, `sdk/` | the build with zig; the parts of the OpenIHU SDK it uses |

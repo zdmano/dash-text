@@ -9,7 +9,8 @@
  * this way in cars is known from Lysview (github.com/toyomsk/Lysview), which shows the phone's song with them.
  *
  * In a line as it is typed, these are replaced each time it is sent:
- *   {time} 14:05   {date} 29.12.2026   {avg} the trip computer's average   {now} what the engine uses at the moment */
+ *   {time} 14:05   {date} 29.12.2026   {avg} the trip computer's average   {now} what the engine uses at the moment
+ * Lines that a phone or a laptop feeds (feed.c) stand in for the typed ones, and are sent as soon as they change. */
 #include "app.h"
 
 typedef struct { const char *p; u32 n; } text;       /* QVICIF_Common_String, handed over by address */
@@ -63,7 +64,7 @@ static struct { void (*make)(void *), (*drop)(void *); int (*avg)(void *), (*now
 /* The trip computer's numbers, as the unit's own programs read them: APS_UserDataSetting of AppSettingLib.dll, which looks into
  * the unit's shared memory and changes nothing. Tenths are taken for granted, as the Fuel app of the Homebrew store does;
  * "l/100 km" is written only when the car is set to that (unit 0). */
-static int use(int current, int *unit)
+int dim_use(int current, int *unit)
 {
   static unsigned long long room[64];                 /* the unit's own programs give the object 72 bytes */
   static int looked;
@@ -144,7 +145,7 @@ static int is(const wchar_t *t, const char *word) { int i = 0; for (; word[i]; i
 
 static int put_use(char *to, int at, int cap, int current)
 {
-  int unit = 0, v = use(current, &unit);
+  int unit = 0, v = dim_use(current, &unit);
   if (v < 0 || v > 9999) return put_text(to, at, cap, "--");
   at = put_number(to, at, cap, (unsigned)v / 10, 1);
   at = put(to, at, cap, '.');
@@ -253,6 +254,7 @@ static DWORD dim_thread(void *unused)
       continue;
     }
     in(); memcpy(typed, dim_typed, sizeof typed); out();
+    feed_over(typed);                                  /* what a phone or a laptop feeds stands in for the typed line */
     for (int i = 0; i < LINES; i++) expand(now.line[i], sizeof now.line[i], typed[i]);
     u32 since = GetTickCount() - at;
     if (since < wait) continue;

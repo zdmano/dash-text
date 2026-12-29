@@ -23,7 +23,7 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml"]
+STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-far", "diag", "diag-stick"]
 if len(sys.argv) < 2:
     bad = 0
     for c in [(s, u) for s in STORIES for u in ("3.0", "3.2")]:
@@ -96,8 +96,13 @@ now, threads, current = 1000, [], None
 log, props, links, timers, told, written, unknown, sources, order, files, handles, errors = [], {}, {}, {}, [], [], set(), [], [], {}, {}, []
 layout, stopped, tile, hu, listener = (8, 320, 748, 576, 8, 499, 3), None, None, 0, 0
 car = []                                                 # every call to the car, in order: ("lines", [5 texts]), ("sound asked",), ("sound released",), ("dim opened",)
+net, wire, sender = [], [], STORY != "feed-far"          # every network call; what the sender has sent (None: it went away); whether one is there
+GATE = "100.64.0.1" if STORY == "feed-far" else "192.168.43.1"
+ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STORY == "diag-stick" else [])
+REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
+regs, found_at = {}, [0]
 pending = []                                             # answers of the car that are due: (slot of the listener, value)
-TEXTS = ("note", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3")
+TEXTS = ("note", "feedNote", "report", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3")
 
 
 def arg(i): return uc.reg_read(R[i]) if i < 4 else u32(uc.reg_read(UC_ARM_REG_SP) + 4 * (i - 4))
@@ -162,6 +167,50 @@ def call_of(n):
         assert len(out) < 1024
         uc.mem_write(arg(0), out.encode("utf-16le") + b"\0\0"); r = len(out)
     elif n == "memcpy": uc.mem_write(arg(0), bytes(uc.mem_read(arg(1), arg(2)))); r = arg(0)
+    # the network, the registry, the list of programs
+    elif n in ("WSAStartup", "closesocket", "bind", "listen"): net.append((n,))
+    elif n == "socket": net.append((n, arg(0), arg(1))); r = 500 + len(net)
+    elif n == "connect": net.append((n, bytes(uc.mem_read(arg(1), 8)))); r = 0 if sender else 0xFFFFFFFF
+    elif n == "WSAGetLastError": r = 10061
+    elif n == "select":
+        if not wire: current.until = now + 300; uc.reg_write(R[0], 0); uc.emu_stop(); return
+        r = 1
+    elif n == "recv":
+        d = wire.pop(0)
+        if d is not None: assert len(d) <= arg(2); uc.mem_write(arg(1), d); r = len(d)
+    elif n == "send": raise AssertionError("the app sends something into the network")
+    elif n == "GetAdaptersInfo":
+        a = bytearray(640); a[268:272] = b"WLAN"; a[416:420] = struct.pack("<I", 71); a[432:444] = b"192.168.43.7"; a[448:461] = b"255.255.255.0"; a[472:472 + len(GATE)] = GATE.encode()
+        assert u32(arg(1)) >= 640; uc.mem_write(arg(0), bytes(a))
+    elif n == "GetVersionExW": assert u32(arg(0)) == 276; w32(arg(0) + 4, 7, 0, 2824, 3); r = 1
+    elif n == "GetSystemInfo": uc.mem_write(arg(0), struct.pack("<HHIIIIIIIHH", 5, 0, 4096, 0x10000, 0x7FFFFFFF, 15, 4, 0, 65536, 7, 0x0F02))
+    elif n == "GlobalMemoryStatus": w32(arg(0) + 4, 40, 2000 << 20, 1200 << 20, 0, 0, 1024 << 20, 900 << 20)
+    elif n in ("FindFirstFileW", "FindNextFileW"):
+        if n[4] == "F": assert wstr(arg(0)) == "\\*"; found_at[0] = 0
+        r = found_at[0] < len(ROOT)
+        if r: name, attr = ROOT[found_at[0]]; found_at[0] += 1; w32(arg(1), attr); uc.mem_write(arg(1) + 40, name.encode("utf-16le") + b"\0\0")
+        r = (77 if r else 0xFFFFFFFF) if n[4] == "F" else r
+    elif n == "GetDiskFreeSpaceExW": uc.mem_write(arg(2), struct.pack("<Q", 17000 << 20)); uc.mem_write(arg(3), struct.pack("<Q", 9000 << 20)); r = 1
+    elif n == "RegOpenKeyExW":
+        assert arg(3) == 0, "a setting is opened for more than reading"
+        k = wstr(arg(1)); r = 2
+        if k in REG: h = 900 + len(regs); regs[h] = REG[k]; w32(arg(4), h); r = 0
+    elif n == "RegEnumValueW":
+        v = regs[arg(0)][0]; r = 259
+        if arg(1) < len(v):
+            name, kind, d = v[arg(1)]; uc.mem_write(arg(2), name.encode("utf-16le") + b"\0\0"); w32(arg(5), kind); r = 0
+            b = d.encode("utf-16le") + b"\0\0" if kind == 1 else struct.pack("<I", d); uc.mem_write(arg(6), b); w32(arg(7), len(b))
+    elif n == "RegEnumKeyExW":
+        v = regs[arg(0)][1]; r = 259
+        if arg(1) < len(v): uc.mem_write(arg(2), v[arg(1)].encode("utf-16le") + b"\0\0"); r = 0
+    elif n == "RegCloseKey": pass
+    elif n.startswith("Reg"): raise AssertionError("a setting is to be changed")
+    elif n == "CreateToolhelp32Snapshot": r = 78; found_at[0] = 0
+    elif n in ("Process32First", "Process32Next"):
+        assert u32(arg(1)) == 564
+        r = found_at[0] < 3
+        if r: w32(arg(1) + 20, 5 + found_at[0]); uc.mem_write(arg(1) + 36, ("prog%d.exe" % found_at[0]).encode("utf-16le") + b"\0\0"); found_at[0] += 1
+    elif n == "CloseToolhelp32Snapshot": r = 1
     # the car
     elif n == "?GetInstance@QVICIFBuiltInDIM@@SAPAV1@XZ": r = 0x7000F200
     elif n == "?Initialize@QVICIFBuiltInDIM@@QAAXXZ": assert arg(0) == 0x7000F200; car.append(("dim opened",))
@@ -367,8 +416,38 @@ elif STORY == "leave":
 elif STORY == "no-dim":
     tap(1); advance(1000); check("a unit without the call: nothing is sent, nothing asked, and the screen says so", not car and props["shown"] == 0 and "does not let" in props["note"])
 elif STORY == "noqml": check("Rescue.qml comes", sources[-1].endswith("Rescue.qml"))
+elif STORY == "feed":
+    check("off at first: the network is not touched", not net and props["feed"] == 0)
+    tap(4); advance(1500)
+    check("Feed: the app calls the car's gateway at port 8765: %s" % [c for c in net if c[0] == "connect"], [c for c in net if c[0] == "connect"] == [("connect", bytes([2, 0, 0x22, 0x3D, 192, 168, 43, 1]))])
+    check("the screen says so: %s" % props["feedNote"], props["feed"] == 1 and "connected to 192.168.43.1" in props["feedNote"])
+    wire.append(b"1:Hello\r\n3:Caf\xc3\xa9 {time}\n9:no\njunk\n4:half"); tap(1); advance(1500)
+    check("its lines stand in for the typed ones: %s" % last(), last() == ["Hello", "14:05  29.12.2026", "Caf\u00e9 14:05", "", ""])
+    wire.append(b" a line\n1:Speed 50\n"); advance(1500)
+    check("a new one is on the display with nothing tapped: %s" % last(), last() == ["Speed 50", "14:05  29.12.2026", "Caf\u00e9 14:05", "half a line", ""])
+    wire.append(b"1:" + b"y" * 300 + b"\n"); advance(1500); check("a long one is cut", last()[0] == "y" * 48)
+    t = [c[2] for c in car if c[0] == "lines"]; check("never two within 700 ms", all(b - a >= 700 for a, b in zip(t, t[1:])))
+    wire.append(None); advance(2500)
+    check("the sender goes away: the typed lines are back, and the app looks again", last() == FIRST and len([c for c in net if c[0] == "connect"]) >= 2)
+    boot(); advance(1500); check("the choice is kept for the next start", props["feed"] == 1)
+    tap(5); advance(1000); n = len(net); advance(8000); check("off: the network is left alone", len(net) == n and props["feed"] == 0 and props["feedNote"] == "")
+elif STORY == "feed-far":
+    tap(4); advance(4000)
+    check("a gateway that is not a private address is never called", not [c for c in net if c[0] in ("connect", "socket")] and "no hotspot" in props["feedNote"])
+elif STORY in ("diag", "diag-stick"):
+    tap(6); advance(1500)
+    rep = props.get("report", "")
+    if "-v" in sys.argv: print(rep)
+    check("the report has its parts", all(x in rep for x in ("== Windows", "version 7.0 build 2824", "4 cores", "1200 of 2000 MB free", "\\HDD3  mounted, 9000 of 17000 MB free", "\\Windows  folder",
+                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "calling the gateway 192.168.43.1 at port 8765: 0",
+                                                             "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
+    check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.1.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("the car was not touched", not car)
+    if STORY == "diag": check("no stick: the screen says so", "No USB stick" in rep)
+    else: check("on the stick too", "Saved as dash-text-diag.txt" in rep and files.get("\\UH10\\dash-text-diag.txt") == files[DATA + "diag.txt"])
 
-other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1])]
+other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STORY == "diag-stick" and w == "\\UH10\\dash-text-diag.txt")]
 check("written to: its own folder only %s" % (other[:3] or ""), not other)
 check("no call without a stand-in %s" % (sorted(unknown) or ""), not unknown)
 if "-v" in sys.argv: print("\n".join(log)); print(car)

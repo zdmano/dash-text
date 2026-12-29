@@ -115,6 +115,7 @@ extern "C" int ihu_main(void)
     view->setSource(QUrl::fromLocalFile(qs(path)));
   }
   dim_start();
+  feed_start();
   shell_qml_loaded(shell);
   ihu_log(L"[view] entering the event loop");
   int rc = QGuiApplication::exec();

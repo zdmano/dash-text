@@ -25,6 +25,10 @@ Item {
     property string sent1: ""
     property string sent2: ""
     property string sent3: ""
+    property int feed: 0                          // lines are taken from a phone or a laptop
+    property string feedNote: ""                  // what the feed does
+    property string report: ""                    // the diagnostics report
+    property bool diag: false                     // it is on the screen
     property int line: 0                          // the one the keys write to
     property bool caps: false
     property bool signs: false
@@ -62,6 +66,7 @@ Item {
             objectName: "note"
             y: 36; width: parent.width; height: 52; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText; color: "#a9b6c2"; font.pixelSize: 19
             text: plane.note !== "" ? plane.note
+                : plane.feed && plane.feedNote !== "" ? plane.feedNote
                 : plane.shown && plane.sound ? "On the driver display. The car's sound is this app's, so other sources are silent."
                 : plane.shown ? "Sent to the driver display without the car's sound. The car may not show it."
                 : plane.drives && plane.full ? "Typing only while the car stands."
@@ -70,6 +75,7 @@ Item {
 
         Column {
             id: fields
+            visible: !plane.diag
             y: 92; width: parent.width; spacing: 5
             Repeater {
                 model: 4
@@ -94,18 +100,21 @@ Item {
 
         Row {
             id: does
+            visible: !plane.diag
             y: fields.y + fields.height + 10; spacing: 10
             Btn { objectName: "show"; width: 200; fill: !plane.shown; label: plane.shown ? "Take off" : "Show"; onClicked: plane.asked(plane.shown ? 0 : 1) }
             Btn {
-                objectName: "sound"; width: plane.full ? page.width - 210 : 250; size: 20; off: plane.shown
+                objectName: "sound"; width: plane.full ? 216 : 250; size: plane.full ? 17 : 20; off: plane.shown
                 label: plane.take ? "Car's sound: taken" : "Car's sound: left alone"; onClicked: plane.asked(plane.take ? 3 : 2)
             }
             Btn { objectName: "full screen"; visible: !plane.full; width: page.width - 470; size: 20; label: "Edit the lines"; onClicked: plane.fullScreenAsked() }
+            Btn { objectName: "feed"; visible: plane.full; width: 130; size: 20; fill: plane.feed; label: plane.feed ? "Feed: on" : "Feed: off"; onClicked: plane.asked(plane.feed ? 5 : 4) }
+            Btn { objectName: "diag"; visible: plane.full; width: 124; size: 20; label: "Diagnose"; onClicked: { plane.report = ""; plane.diag = true; plane.asked(6) } }
         }
 
         Item {                                    // the keys, on the full screen only
             id: keys
-            visible: plane.full
+            visible: plane.full && !plane.diag
             y: does.y + 74; width: parent.width; opacity: plane.drives ? 0.4 : 1
             property real step: (width + 6) / 10
             Row {
@@ -136,6 +145,29 @@ Item {
                 Btn { objectName: "key:space"; width: keys.step * 4 - 6; height: 60; size: 20; off: plane.drives; label: "space"; onClicked: plane.press(" ") }
                 Btn { objectName: "delete"; width: keys.step * 1.5 - 6; height: 60; size: 20; off: plane.drives; label: "Del"; onClicked: plane.press("DEL") }
                 Btn { objectName: "clear"; width: keys.step * 1.5 - 6; height: 60; size: 20; off: plane.drives; label: "Clear"; onClicked: plane.press("CLR") }
+            }
+        }
+
+        Item {                                    // the report of what an app sees on this unit: read only, see src/diag.c
+            id: diagnostics
+            visible: plane.full && plane.diag
+            y: 92; width: parent.width; height: parent.height - 92
+            Rectangle { anchors.fill: sheet; color: "#1b232b"; radius: 8 }
+            Flickable {
+                id: sheet
+                width: parent.width; height: parent.height - 76; clip: true
+                contentWidth: width; contentHeight: words.height + 20
+                Text {
+                    id: words
+                    objectName: "report"
+                    x: 10; y: 10; width: sheet.width - 20; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: "#d5dde5"; font.pixelSize: 15
+                    text: plane.report !== "" ? plane.report : "Looking at the unit. This takes up to half a minute when the car is on a Wi-Fi."
+                }
+            }
+            Row {
+                y: parent.height - 64; spacing: 10
+                Btn { objectName: "diag back"; width: 200; fill: true; label: "Back"; onClicked: plane.diag = false }
+                Btn { objectName: "diag again"; width: 200; size: 20; label: "Again"; onClicked: { plane.report = ""; plane.asked(6) } }
             }
         }
     }

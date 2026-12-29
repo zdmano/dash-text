@@ -87,7 +87,7 @@ public:
   QQuickView *const view;
 
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
-    : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false), frames(0), blank(0), described(0), last(), pulse(0), told_note(0), told_shown(-1), told_drives(-1), told_sound(-1), told_take(-1), told_sent(-1), told_typed(false) {}
+    : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false), frames(0), blank(0), described(0), last(), pulse(0), told_note(0), told_shown(-1), told_drives(-1), told_sound(-1), told_take(-1), told_sent(-1), told_feed(-1), told_fed(0), told_report(0), told_typed(false) {}
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
   void *qt_metacast(const char *name) override
@@ -138,11 +138,13 @@ public:
     if (sysui) sysui->requestFullScreenView();
   }
 
-  /* a button: 1 show, 0 take it off, 2 and 3 whether the car's sound is asked for (dim.c) */
+  /* a button: 1 show, 0 take it off, 2 and 3 whether the car's sound is asked for (dim.c); 4 and 5 the feed on and off (feed.c); 6 a report (diag.c) */
   void onAsk(int what)
   {
     ihu_log(L"[view] asked for %d", what);
     if (what >= 0 && what <= 3) dim_ask(what);
+    else if (what == 4 || what == 5) feed_ask(what == 4);
+    else if (what == 6) diag_run();
     beat();
   }
 
@@ -235,6 +237,10 @@ private:
     if (take != told_take) { told_take = take; root->setProperty("take", QVariant(take)); }
     if (count != told_sent) { told_sent = count; for (int i = 0; i < LINES; i++) say(root, sent[i], dim_sent[i]); }
     if (note != told_note) { told_note = note; say(root, "note", note); }
+    int feed = feed_on, fed = feed_count, report = diag_count;
+    if (feed != told_feed) { told_feed = feed; root->setProperty("feed", QVariant(feed)); }
+    if (fed != told_fed) { wchar_t t[120]; told_fed = fed; feed_note_get(t); say(root, "feedNote", t); }
+    if (report != told_report) { told_report = report; say(root, "report", diag_report); }
   }
 
   void watch()
@@ -262,7 +268,7 @@ private:
 
   int pulse;                                           /* the timer of beat */
   const wchar_t *told_note;                            /* what the QML has been told */
-  int told_shown, told_drives, told_sound, told_take, told_sent;
+  int told_shown, told_drives, told_sound, told_take, told_sent, told_feed, told_fed, told_report;
   bool told_typed;
 };
 
