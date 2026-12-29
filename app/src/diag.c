@@ -326,14 +326,16 @@ static DWORD registry_thread(void *unused)
   reg.value = dll_function(core, "RegEnumValueW");
   at = 0;
   rf = INVALID_HANDLE_VALUE;
-  for (int i = 1; i <= 9 && rf == INVALID_HANDLE_VALUE; i++) {
-    wsprintfW(path, L"\\UH%u0", i);
-    DWORD a = GetFileAttributesW(path);
-    if (a == 0xFFFFFFFFu || !(a & 0x10)) continue;
-    wsprintfW(path, L"\\UH%u0\\dash-text-registry.txt", i);
-    rf = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  DWORD why = 0;
+  storage(core);                                       /* finds the sticks, as for the report */
+  at = 0;
+  for (int i = 0; i < sticks && rf == INVALID_HANDLE_VALUE; i++) {
+    wsprintfW(path, L"%s\\dash-text-registry.txt", stick[i]);
+    rf = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | 0x80000000u, 0);
+    if (rf == INVALID_HANDLE_VALUE) { why = GetLastError(); LOG("[diag] %s cannot be made, error %u", path, why); }
   }
   if (!reg.open || !reg.close || !reg.key || !reg.value) ADD(L"This unit does not let an app read the registry.");
+  else if (rf == INVALID_HANDLE_VALUE && sticks) ADD(L"The file cannot be made on the USB stick, error %u.", why);
   else if (rf == INVALID_HANDLE_VALUE) ADD(L"No USB stick to write the registry to. Put one in and tap Registry again.");
   else {
     u32 t0 = GetTickCount();
