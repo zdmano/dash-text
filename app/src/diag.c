@@ -390,6 +390,124 @@ static DWORD registry_thread(void *unused)
   return 0;
 }
 
+/* ---- Signals: what the car tells a Qt app, written down as it comes. QVICIFCarSignal of the unit's QtVictoriaIF.dll: the app
+ * says it listens, and reads the two blocks the library keeps (doors, windows, the trip computer and so on). Nothing is asked
+ * of the car and nothing is set: the one message that goes out is to the unit's own QtArbiter, to say the power mode once more.
+ * Every change goes as a line of raw bytes into dash-text-signals.txt on the USB stick, to be read at home. ---- */
+static volatile int sig_on;
+static volatile u32 heard_n[12], heard_a[12], heard_b[12];
+static void heard(int slot, int a, int b) { heard_a[slot] = (u32)a; heard_b[slot] = (u32)b; heard_n[slot]++; }
+#define CALL(n) static void cs_##n(void *self, int a, int b) { (void)self; heard(n, a, b); }
+CALL(0) CALL(1) CALL(2) CALL(3) CALL(4) CALL(5) CALL(6) CALL(7) CALL(8) CALL(9) CALL(10) CALL(11)
+static void *const cs_calls[12] = { (void *)cs_0, (void *)cs_1, (void *)cs_2, (void *)cs_3, (void *)cs_4, (void *)cs_5, (void *)cs_6, (void *)cs_7, (void *)cs_8, (void *)cs_9, (void *)cs_10, (void *)cs_11 };
+static const void *const cs_listener[1] = { cs_calls };
+
+static HANDLE sf;
+static u32 slines;
+static void srec(const wchar_t *w)
+{
+  char b[260];
+  DWORD put = 0;
+  int n = 0;
+  for (; w[n] && n < 256; n++) b[n] = (char)w[n];
+  b[n++] = '\r'; b[n++] = '\n';
+  if (sf != INVALID_HANDLE_VALUE) { WriteFile(sf, b, (DWORD)n, &put, 0); slines++; }
+}
+#define REC(f, ...) do { wchar_t w_[260]; wsprintfW(w_, f, ##__VA_ARGS__); srec(w_); } while (0)
+static const wchar_t *hex(const u8 *p, int n)
+{
+  static wchar_t t[2][100];
+  static int turn;
+  wchar_t *to = t[turn ^= 1];
+  for (int i = 0; i < n; i++) wsprintfW(to + 2 * i, L"%02x", p[i]);
+  return to;
+}
+static int word(const u8 *p) { int v; memcpy(&v, p, 4); return v; }
+
+static DWORD signals_thread(void *unused)
+{
+  HANDLE core = dll_load(L"coredll.dll"), q = dll_load(L"QtVictoriaIF.dll");
+  void *(*get)(void) = dll_function(q, "?GetInstance@QVICIFCarSignal@@SAPAV1@XZ");
+  void (*begin)(void *) = dll_function(q, "?Initialize@QVICIFCarSignal@@QAAXXZ");
+  int (*listen)(void *, const void *) = dll_function(q, "?AddEventCallback@QVICIFCarSignal@@QAA_NPBVAbstractQVICIFCarSignalCallBack@@@Z");
+  int (*leave)(void *, const void *) = dll_function(q, "?DeleteEventCallback@QVICIFCarSignal@@QAA_NPBVAbstractQVICIFCarSignalCallBack@@@Z");
+  void (*info)(void *, void *) = dll_function(q, "?GetInfo@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info@@XZ");
+  void (*more)(void *, void *) = dll_function(q, "?GetInfoExtension@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info_Extension@@XZ");
+  void (*power)(void *) = dll_function(q, "?RequestPowerModeStatus@QVICIFCarSignal@@QBAXXZ");
+  /* the two answers are a C++ bool: only the low byte counts, so they are taken as a whole word and cut */
+  void *cs = get && begin && listen && leave && info && more ? get() : 0;
+  static u8 a[2][48], b[2][16];
+  u32 told[12], start = GetTickCount(), shown = 0;
+  wchar_t path[320];
+  int on_stick = 0, first = 1, listens = 0;
+  (void)unused;
+  at = 0;
+  storage(core);                                       /* finds the sticks, as for the report */
+  at = 0;
+  sf = INVALID_HANDLE_VALUE; slines = 0;
+  for (int i = 0; i < sticks && sf == INVALID_HANDLE_VALUE; i++) {
+    wsprintfW(path, L"%s\\dash-text-signals.txt", stick[i]);
+    sf = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    on_stick = sf != INVALID_HANDLE_VALUE;
+  }
+  if (!on_stick) { wsprintfW(path, L"%ssignals.txt", g_data); sf = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0); }
+  REC(L"Dash Text %s signals. Each line: tenths of a second since the start, what, raw bytes.", APP_VERSION);
+  if (!cs) { REC(L"0 QVICIFCarSignal is not there on this unit"); sig_on = 0; }
+  else {
+    begin(cs);
+    listens = listen(cs, cs_listener) & 0xFF;
+    REC(L"0 listens %d", listens);
+    if (power) power(cs);
+    LOG("[signals] the car's signals are heard: %d, written to a stick: %d", listens, on_stick);
+  }
+  memset(told, 0, sizeof told); memset(a, 0, sizeof a); memset(b, 0, sizeof b);
+  for (; sig_on; Sleep(250)) {
+    u32 t = (GetTickCount() - start) / 100;
+    int news = first;
+    info(cs, a[0]); more(cs, b[0]);
+    if (first || memcmp(a[0], a[1], 40)) { REC(L"%u info %s", t, hex(a[0], 40)); memcpy(a[1], a[0], 40); news = 1; }
+    if (first || memcmp(b[0], b[1], 14)) { REC(L"%u more %s", t, hex(b[0], 14)); memcpy(b[1], b[0], 14); news = 1; }
+    for (int i = 0; i < 12; i++) { u32 n = heard_n[i]; if (n != told[i]) { told[i] = n; REC(L"%u call %d count %u args %08x %08x", t, i, n, heard_a[i], heard_b[i]); news = 1; } }
+    first = 0;
+    if (news && sf != INVALID_HANDLE_VALUE) FlushFileBuffers(sf);
+    if (!news && GetTickCount() - shown < 1000) continue;
+    shown = GetTickCount();
+    at = 0;
+    ADD(L"Signals: what the car tells a Qt app. Listening: %s. Raw numbers, meanings still to be worked out.", listens ? L"yes" : L"REFUSED");
+    ADD(L"%u lines written to %s. Open a door, a window, drive a little; then tap Stop.", slines, on_stick ? path + 6 : L"the app's folder (no USB stick)");
+    ADD(L"");
+    ADD(L"night mode %d, illumination %d", word(a[0]), (signed char)a[0][4]);
+    ADD(L"tyres (a state, not a pressure): %d %d %d %d", a[0][5], a[0][6], a[0][7], a[0][8]);
+    ADD(L"units: consumption %d, speed %d, distance %d", word(a[0] + 12), word(a[0] + 16), word(a[0] + 20));
+    ADD(L"average consumption %d, current %d, average speed %d, range %d", word(a[0] + 24), word(a[0] + 32), word(a[0] + 28), word(a[0] + 36));
+    ADD(L"doors: %d %d %d %d, tailgate %d", b[0][0], b[0][1], b[0][2], b[0][3], b[0][4]);
+    ADD(L"windows: %d %d %d %d, sunroof %d", b[0][5], b[0][6], b[0][7], b[0][8], b[0][9]);
+    ADD(L"climate %02x%02x, clean zone %d", b[0][10], b[0][11], b[0][12]);
+    ADD(L"power mode: %d (told %u times)", heard_a[3] & 0xFF, heard_n[3]);
+    ADD(L"messages heard: values changed %u, power mode %u, air quality %u, others %u", heard_n[1], heard_n[3], heard_n[4],
+        heard_n[0] + heard_n[2] + heard_n[5] + heard_n[6] + heard_n[7] + heard_n[8] + heard_n[9] + heard_n[10] + heard_n[11]);
+    diag_count++;
+  }
+  if (cs) { int r = leave(cs, cs_listener) & 0xFF; REC(L"%u stopped, no longer listening: %d", (GetTickCount() - start) / 100, r); LOG("[signals] no longer listening: %d", r); }
+  if (sf != INVALID_HANDLE_VALUE) { FlushFileBuffers(sf); CloseHandle(sf); sf = INVALID_HANDLE_VALUE; }
+  if (!cs) { at = 0; ADD(L"Signals: this unit's library has no car signals for an app."); }
+  else if (on_stick) ADD(L"== Stopped. Saved as %s on the USB stick, %u lines.", path + 6, slines);
+  else ADD(L"== Stopped. No USB stick was in: the %u lines are in the app's folder only. Put one in and start again.", slines);
+  diag_count++;
+  diag_busy = 0;
+  return 0;
+}
+
+void diag_signals(int on)
+{
+  DWORD id;
+  if (!on) { sig_on = 0; return; }
+  if (diag_busy) return;
+  diag_busy = 1; sig_on = 1;
+  HANDLE h = CreateThread(0, 0x40000, signals_thread, 0, 0x10000, &id);
+  if (h) CloseHandle(h); else { diag_busy = 0; sig_on = 0; LOG("[diag] the thread cannot be started, error %u", GetLastError()); }
+}
+
 void diag_registry(void)
 {
   DWORD id;

@@ -53,6 +53,7 @@ extern volatile u32 feed_permit_code;             /* feed_count goes up whenever
 
 /* diag.c: a report of what an app sees on this unit */
 void diag_run(void);
+void diag_signals(int on);                           /* listens to what the car tells Qt apps, and writes it down */
 void diag_registry(void);                            /* the whole registry into a file on the USB stick */
 extern wchar_t diag_report[];
 extern volatile int diag_count, diag_busy;           /* diag_count goes up when a report is done */

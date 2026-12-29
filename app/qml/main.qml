@@ -28,6 +28,7 @@ Item {
     property int feed: 0                          // lines are taken from a phone or a laptop
     property string feedNote: ""                  // what the feed does
     property string report: ""                    // the diagnostics report
+    property bool recording: false                  // the car's signals are being written down
     property bool diag: false                     // it is on the screen
     property int line: 0                          // the one the keys write to
     property bool caps: false
@@ -166,9 +167,10 @@ Item {
             }
             Row {
                 y: parent.height - 64; spacing: 10
-                Btn { objectName: "diag back"; width: 200; fill: true; label: "Back"; onClicked: plane.diag = false }
-                Btn { objectName: "diag again"; width: 200; size: 20; label: "Again"; onClicked: { plane.report = ""; plane.asked(6) } }
-                Btn { objectName: "diag registry"; width: 280; size: 20; label: "Registry to USB"; onClicked: { plane.report = ""; plane.asked(7) } }
+                Btn { objectName: "diag back"; width: 150; fill: true; label: "Back"; onClicked: { if (plane.recording) { plane.recording = false; plane.asked(9) } plane.diag = false } }
+                Btn { objectName: "diag again"; visible: !plane.recording; width: 130; size: 20; label: "Again"; onClicked: { plane.report = ""; plane.asked(6) } }
+                Btn { objectName: "diag registry"; visible: !plane.recording; width: 230; size: 20; label: "Registry to USB"; onClicked: { plane.report = ""; plane.asked(7) } }
+                Btn { objectName: "diag signals"; width: 200; size: 20; fill: plane.recording; label: plane.recording ? "Stop signals" : "Signals"; onClicked: { plane.recording = !plane.recording; if (plane.recording) plane.report = ""; plane.asked(plane.recording ? 8 : 9) } }
             }
         }
     }

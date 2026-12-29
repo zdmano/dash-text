@@ -23,7 +23,7 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick"]
+STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick", "signals", "signals-stick"]
 if len(sys.argv) < 2:
     bad = 0
     for c in [(s, u) for s in STORIES for u in ("3.0", "3.2")]:
@@ -102,9 +102,12 @@ OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("19
 SENDER = bytes([192, 168, 55, 6]) if STORY in ("feed-own", "feed-bridge") else bytes([192, 168, 43, 1])
 wall = []                                                # what was asked of the unit's network filter
 called, waits = {}, set()                                # where each socket was told to call; the sockets that do not wait
-ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STORY == "diag-stick" else [])
+STICK = STORY in ("diag-stick", "signals-stick")
+ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STICK else [])
 REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
 regs, found_at = {0x80000000: ([], []), 0x80000001: ([("Colour", 4, 0xAB)], []), 0x80000002: ([], ["Comm\\Firewall"]), 0x80000003: ([], [])}, [0]
+cs = 0                                                   # the app's listener for the car's signals
+sig_info, sig_more = bytearray(40), bytearray(14)
 pending = []                                             # answers of the car that are due: (slot of the listener, value)
 TEXTS = ("note", "feedNote", "report", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3")
 
@@ -147,7 +150,7 @@ def call_of(n):
     elif n == "WriteFile": f = handles[arg(0)][0]; files[f] += bytes(uc.mem_read(arg(1), arg(2))); w32(arg(3), arg(2)); r = 1
     elif n == "ReadFile": h = handles[arg(0)]; d = files[h[0]][h[1]:h[1] + arg(2)]; h[1] += len(d); uc.mem_write(arg(1), d); w32(arg(3), len(d)); r = 1
     elif n == "GetFileSize": r = len(files[handles[arg(0)][0]])
-    elif n == "GetFileAttributesW": f = wstr(arg(0)); r = 0x80 if f in files else 0x10 if f in ("\\HDD3",) or (f == "\\UH10" and STORY == "diag-stick") else 0xFFFFFFFF
+    elif n == "GetFileAttributesW": f = wstr(arg(0)); r = 0x80 if f in files else 0x10 if f in ("\\HDD3",) or (f == "\\UH10" and STICK) else 0xFFFFFFFF
     elif n == "MoveFileW": a, b = wstr(arg(0)), wstr(arg(1)); r = a in files; written.append(b); files.update({b: files.pop(a)} if r else {})
     elif n == "DeleteFileW": f = wstr(arg(0)); written.append(f); r = files.pop(f, None) is not None
     elif n == "CreateDirectoryW": written.append(wstr(arg(0))); r = 1
@@ -259,6 +262,14 @@ def call_of(n):
     elif n == "?GetCurrentFuelConsumption@APS_UserDataSetting@@QAAHXZ": r = 123
     elif n == "?GetFuelConsumptionUnit@APS_UserDataSetting@@QAAEXZ": r = 0xCC00                # only the low byte counts: litres
     elif "@APS_" in n: assert n.startswith(("??0", "??1")), "a setting is to be changed"
+    elif n == "?GetInstance@QVICIFCarSignal@@SAPAV1@XZ": r = 0x7000F400
+    elif n == "?Initialize@QVICIFCarSignal@@QAAXXZ": assert arg(0) == 0x7000F400; car.append(("signals opened",))
+    elif n.startswith("?AddEventCallback@QVICIFCarSignal"): assert arg(0) == 0x7000F400 and ("signals opened",) in car; globals()["cs"] = arg(1); car.append(("signals listened to",)); r = 0xEE01
+    elif n.startswith("?DeleteEventCallback@QVICIFCarSignal"): assert arg(0) == 0x7000F400 and arg(1) == cs; car.append(("signals left",)); r = 1
+    elif n.startswith("?GetInfo@QVICIFCarSignal"): assert arg(0) == 0x7000F400; uc.mem_write(arg(1), bytes(sig_info))
+    elif n.startswith("?GetInfoExtension@QVICIFCarSignal"): assert arg(0) == 0x7000F400; uc.mem_write(arg(1), bytes(sig_more))
+    elif n == "?RequestPowerModeStatus@QVICIFCarSignal@@QBAXXZ": car.append(("power mode asked again",))
+    elif "QVICIFCarSignal" in n: raise AssertionError("a call to the car's signals that the app has no business with")
     elif n == "?GetInstance@QVICIFHUInfo@@SAPAV1@XZ": r = 0x7000F100
     elif n.startswith("?AddEventCallback@QVICIFHUInfo"): hu = arg(1); r = 1
     # Qt
@@ -484,7 +495,7 @@ elif STORY in ("diag", "diag-stick"):
                                                              "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "exception for outgoing TCP to port 8765: not asked for", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.5.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.6.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
@@ -495,8 +506,25 @@ elif STORY in ("diag", "diag-stick"):
             '"Blob" = hex(3,4 bytes):07000000', "[HKEY_CURRENT_USER]", '"Colour" = dword:000000ab', "[HKEY_CLASSES_ROOT]")))
     if STORY == "diag": check("no stick: the screen says so", "No USB stick" in rep)
     else: check("on the stick too", "Saved as dash-text-diag.txt" in rep and files.get("\\UH10\\dash-text-diag.txt") == files[DATA + "diag.txt"])
+elif STORY in ("signals", "signals-stick"):
+    import struct as _s
+    name = "\\UH10\\dash-text-signals.txt" if STICK else DATA + "signals.txt"
+    check("before Signals is tapped the car's signals are left alone", not car)
+    sig_info[0:4] = _s.pack("<i", 1); sig_info[4] = 9; sig_info[24:40] = _s.pack("<4i", 74, 52, 123, 480); sig_more[0] = 1
+    tap(8); advance(1200); rep = props.get("report", ""); got = files.get(name, b"").decode()
+    if "-v" in sys.argv: print(rep); print(got)
+    check("it listens, after opening, and asks for nothing else: %s" % car, car == [("signals opened",), ("signals listened to",), ("power mode asked again",)])
+    check("the screen shows the numbers as they are", all(x in rep for x in ("Listening: yes", "night mode 1, illumination 9", "average consumption 74, current 123, average speed 52, range 480", "doors: 1 0 0 0, tailgate 0")))
+    check("the first lines are in the file", "0 listens 1" in got and " info 0100000009" in got and " more 0100" in got and ("on the stick" not in rep) and (("dash-text-signals.txt" in rep) == STICK) and (("no USB stick" in rep) != STICK))
+    n = got.count("\n"); advance(2000); check("nothing new, nothing written", files[name].decode().count("\n") == n)
+    sig_more[4] = 2; call(u32(u32(cs) + 4 * 1), cs, 0, 0); call(u32(u32(cs) + 4 * 3), cs, 0xAA07, 0); advance(600)
+    got = files[name].decode(); rep = props.get("report", "")
+    check("a door and the power mode: on the screen and in the file", "tailgate 2" in rep and "power mode: 7 (told 1 times)" in rep and " more 0100000002" in got and " call 3 count 1 args 0000aa07" in got and " call 1 count 1" in got)
+    tap(9); advance(600); rep = props.get("report", "")
+    check("Stop: no longer listening, and the screen says where it is", car[-1] == ("signals left",) and "== Stopped." in rep and ("Saved as dash-text-signals.txt" in rep) == STICK and " stopped, no longer listening: 1" in files[name].decode())
+    n = len(files[name]); sig_more[0] = 3; advance(1500); check("after Stop nothing more is read or written", len(files[name]) == n and len(car) == 4)
 
-other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STORY == "diag-stick" and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt"))]
+other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STICK and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt", "\\UH10\\dash-text-signals.txt"))]
 check("written to: its own folder only %s" % (other[:3] or ""), not other)
 check("no call without a stand-in %s" % (sorted(unknown) or ""), not unknown)
 if "-v" in sys.argv: print("\n".join(log)); print(car)

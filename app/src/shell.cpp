@@ -146,6 +146,7 @@ public:
     else if (what == 4 || what == 5) feed_ask(what == 4);
     else if (what == 6) diag_run();
     else if (what == 7) diag_registry();
+    else if (what == 8 || what == 9) diag_signals(what == 8);
     beat();
   }
 

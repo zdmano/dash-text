@@ -1,7 +1,7 @@
 /* feed.c - lines for the driver display from a phone or a laptop, with nothing to tap in the car.
  *
  * The app looks for a sender at port 8765 in two places: the car's gateway (the phone or laptop whose hotspot the car is on),
- * and the devices on the car's own Wi-Fi (a small network the unit is on, or 192.168.55.2-14 behind the car's Wi-Fi box). It connects OUT to the first
+ * and the devices on the car's own Wi-Fi (a small network the unit is on, or 192.168.55.2-14 behind the car's Wi-Fi box). It connects OUT to the firstI
  * that answers and reads text: one line of text per line on the display, as
  *     1:Hello
  *     3:Coffee in {time}

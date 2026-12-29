@@ -99,6 +99,8 @@ check("the report is shown", "build 2824" in find(root, "report").property("text
 save("diag")
 asked.clear(); tap("diag registry"); check("Registry to USB asks for the registry", asked == [7])
 asked.clear(); tap("diag again"); check("Again asks once more", asked == [6] and "Looking" in find(root, "report").property("text"))
+asked.clear(); tap("diag signals"); check("Signals starts the recording, and the other two buttons go", asked == [8] and not find(root, "diag again").isVisible()); save("signals")
+asked.clear(); tap("diag signals"); check("Stop signals stops it", asked == [9] and find(root, "diag again").isVisible())
 tap("diag back"); check("Back: the lines and the keys again", find(root, "show").parentItem().isVisible() and find(root, "key:q").parentItem().parentItem().isVisible())
 root.setProperty("feed", 0); root.setProperty("shown", 1); asked.clear()
 typed.clear(); asked.clear(); root.setProperty("drives", 1); tap("key:q"); tap("delete"); tap("clear"); tap("put:{time}"); tap("show")
