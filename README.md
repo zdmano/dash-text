@@ -45,7 +45,7 @@ A phone or a laptop on the same Wi-Fi as the car can write the lines: either the
 1. On the device, run a sender that waits at port 8765, for a try [`app/tools/feed.py`](app/tools/feed.py): `python feed.py`
 2. In the app, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
 
-The app calls the hotspot's device (the car's gateway) and, the devices on the car's own Wi-Fi (in the cars seen so far another box of the car runs that Wi-Fi and gives its devices 192.168.55.2 to .14; the app calls those), and reads lines of text from the first that answers, each `<line 1 to 4>:<text>`:
+The app calls the hotspot's device (the car's gateway) and, the devices on the car's own Wi-Fi (in the cars seen so far another box of the car runs that Wi-Fi and gives its devices 192.168.55.2 to .14; the app calls those, and the addresses the usual hotspots give themselves: 172.20.10.1, 192.168.2.1, 192.168.3.1, 192.168.43.1), and reads lines of text from the first that answers, each `<line 1 to 4>:<text>`:
 
 ```
 1:Hello from the phone

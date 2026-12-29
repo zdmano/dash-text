@@ -35,6 +35,7 @@ struct net_calls {
   int (*close)(u32), (*bind)(u32, const void *, int), (*listen)(u32, int), (*error)(void);
   u32 (*socket)(int, int, int);
   int (*mode)(u32, long, u32 *);                     /* ioctlsocket */
+  int (*option)(u32, int, int, void *, int *);       /* getsockopt */
   DWORD (*adapters)(void *, DWORD *);
 };
 extern struct net_calls net;
@@ -43,7 +44,7 @@ int net_gateway(char text[16], u32 *ip);             /* 1: the car is on a netwo
 void feed_start(void);                               /* reads the saved choice, starts the thread */
 void feed_ask(int on);
 int feed_places(u32 ip[62]);                         /* where a sender may be: how many */
-u32 feed_call(const u32 *ip, int k, u8 *how, int keep_it, int *which);
+u32 feed_call(const u32 *ip, int k, u8 *how, int *why, int keep_it, int *which);
 void feed_ip_text(char to[16], u32 ip);
 void feed_over(wchar_t lines[LINES][LINE_MOST + 1]); /* puts the lines that were fed over the typed ones */
 void feed_note_get(wchar_t *to);                     /* 120 characters: what the feed does */

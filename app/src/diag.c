@@ -101,19 +101,25 @@ static void network(void)
   int k = feed_places(place), which = 0;
   (void)gate; (void)ip;
   if (!k) { ADD(L"the feed has no place to call: no private gateway, no small private network, not on the car's inner network"); return; }
-  feed_call(place, k, how, 0, &which);
-  wchar_t row[400];
-  int at_row = 0, silent = 0;
-  for (int i = 0; i < k; i++) {
-    char t[16];
-    feed_ip_text(t, place[i]);
-    if (how[i]) at_row += wsprintfW(row + at_row, L"%s %s  ", wide(t, 15), how[i] == 1 ? L"ANSWERED" : L"said no");
-    else silent++;
+  static int why[62];
+  feed_call(place, k, how, why, 0, &which);
+  ADD(L"the feed's calls at port 8765, %d places, 1.5 s:", k);
+  for (int i = 0; i < k; i++) {                        /* one line for each outcome, with the places it was had at */
+    wchar_t row[300];
+    int n = 0, at_row = 0, seen = 0;
+    for (int j = 0; j < i; j++) if (how[j] == how[i] && why[j] == why[i]) seen = 1;
+    if (seen) continue;
+    for (int j = i; j < k; j++) if (how[j] == how[i] && why[j] == why[i]) {
+      char t[16];
+      feed_ip_text(t, place[j]);
+      if (n++ < 8) at_row += wsprintfW(row + at_row, L" %s", wide(t, 15));
+    }
+    row[at_row] = 0;
+    if (how[i] == 1) ADD(L"  ANSWERED, a sender is there: %d,%s", n, row);
+    else if (how[i] == 2) ADD(L"  turned back with Windows error %d: %d,%s%s", why[i], n, row, n > 8 ? L" ..." : L"");
+    else ADD(L"  silence: %d,%s%s", n, row, n > 8 ? L" ..." : L"");
   }
-  row[at_row] = 0;
-  { char t0[16], t1[16]; feed_ip_text(t0, place[0]); feed_ip_text(t1, place[k - 1]);
-    ADD(L"the feed's calls at port 8765, %d places from %s to %s, 1.5 s: %s%d silent", k, wide(t0, 15), wide(t1, 15), row, silent); }
-  ADD(L"(answered: a sender is there. said no: a device is there without a sender, so the way is open. all silent: the calls do not get there)");
+  ADD(L"  (error 10061: the other side or a box on the way refused. 10013: this unit's own filter. 10051, 10065: no way there)");
 }
 
 static int lines_left;
@@ -165,6 +171,9 @@ static void firewall(HANDLE core)
   if (lines_left <= 0) ADD(L"... and more");
 }
 
+static DWORD seen_id[2];
+static wchar_t seen_name[2][44];
+
 static void programs(void)
 {
   static struct { DWORD size, usage, id, heap, module, threads, parent; long priority; DWORD flags; wchar_t name[260]; DWORD base, key; } p;
@@ -181,6 +190,7 @@ static void programs(void)
   p.size = sizeof p;
   for (int ok = first(h, &p); ok && n < 90; ok = next(h, &p), n++) {
     p.name[40] = 0;
+    if (n == 0 || n == 2) { int w = n ? 1 : 0, j = 0; seen_id[w] = p.id; for (; p.name[j] && j < 40; j++) seen_name[w][j] = p.name[j]; seen_name[w][j] = 0; }
     k += wsprintfW(row + k, L"%s (%u)  ", p.name, p.threads);
     if (k > 90) { ADD(L"%s", row); k = 0; }
     p.size = sizeof p;
@@ -188,6 +198,22 @@ static void programs(void)
   if (k) ADD(L"%s", row);
   ADD(L"%d programs", n);
   done(h);
+}
+
+/* Windows CE has no administrator and no users: every program is the same to it. What tells is what this one may do. */
+static void allowed(HANDLE core)
+{
+  DWORD (*trust)(void) = dll_function(core, "CeGetCallerTrust");
+  HANDLE (*open)(DWORD, int, DWORD) = dll_function(core, "OpenProcess");
+  ADD(L"== What the app is allowed");
+  ADD(L"it runs in %s mode (its code is at 0x%x; the kernel's is above 0x80000000)", (u32)(void *)allowed < 0x80000000u ? L"user" : L"kernel", (u32)(void *)allowed);
+  if (trust) ADD(L"trust as Windows tells it: %u (2 is full trust, 1 may run, 0 none)", trust());
+  for (int i = 0; open && i < 2; i++) if (seen_id[i]) {    /* only opened and closed again: nothing is read from it */
+    HANDLE h = open(0x1F0FFF, 0, seen_id[i]);
+    DWORD e = h ? 0 : GetLastError();
+    ADD(L"another program's memory (%s) may be opened: %s (error %u)", seen_name[i], h ? L"yes" : L"no", e);
+    if (h) CloseHandle(h);
+  }
 }
 
 static void car(void)
@@ -225,6 +251,7 @@ static DWORD diag_thread(void *unused)
   network();
   firewall(core);
   programs();
+  allowed(core);
   car();
   wchar_t path[320];
   int n = utf8(bytes, diag_report);

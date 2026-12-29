@@ -39,6 +39,7 @@ int net_start(void)
   net.listen = dll_function(w, "listen");
   net.error = dll_function(w, "WSAGetLastError");
   net.mode = dll_function(w, "ioctlsocket");
+  net.option = dll_function(w, "getsockopt");
   net.adapters = dll_function(h, "GetAdaptersInfo");
   net.ok = net.startup && net.socket && net.connect && net.recv && net.select && net.close && net.error && net.adapters;
   if (net.ok) { int r = net.startup(0x0202, room); LOG("[net] the network calls are there, started: %d", r); net.ok = r == 0; }
@@ -136,7 +137,7 @@ static u32 turned(u32 v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF00
 
 /* Where a sender may be: a private gateway; the other addresses of a small private network the unit is on; and, when the
  * unit sits on the car's inner network (198.18.x: the Wi-Fi is then run by another box of the car, which is the unit's
- * gateway), the addresses that box gives the devices on the car's Wi-Fi, 192.168.55.2 to .14. */
+ * gateway), the addresses that box gives the devices on the car's Wi-Fi, 192.168.55.2 to .14, and the usual hotspot addresses. */
 int feed_places(u32 ip[62])
 {
   static unsigned long long room[8 * 80];
@@ -152,6 +153,10 @@ int feed_places(u32 ip[62])
     if (hosts < 3 || hosts > 63) continue;             /* a big network is not searched */
     for (u32 v = first + 1; v < first + hosts && k < 62; v++) if (turned(v) != own && turned(v) != gate) ip[k++] = turned(v);
   }
+  /* and, for a car that is itself on a phone's or a laptop's hotspot, the addresses such hotspots give themselves:
+   * iPhone 172.20.10.1, a Mac that shares its internet 192.168.2.1 and 192.168.3.1, Android 192.168.43.1 */
+  static const u32 hotspot[4] = { 0x010A14AC, 0x0102A8C0, 0x0103A8C0, 0x012BA8C0 };
+  for (int i = 0; inner && i < 4 && k < 62; i++) ip[k++] = hotspot[i];
   for (u32 v = 2; inner && v <= 14 && k < 62; v++) ip[k++] = 0x0037A8C0 | v << 24;      /* 192.168.55.v */
   return k;
 }
@@ -171,7 +176,7 @@ void feed_ip_text(char to[16], u32 ip)
 
 /* Calls all of them at once, port 8765, and waits a second and a half. how[i]: 1 it answered, 2 it said no (a device is there,
  * without a sender), 0 silence. Gives the socket to the first that answered if it is to be kept, else ~0 and all are closed. */
-u32 feed_call(const u32 *ip, int k, u8 *how, int keep_it, int *which)
+u32 feed_call(const u32 *ip, int k, u8 *how, int *why, int keep_it, int *which)
 {
   u32 s[62], one = 1, none = 0, got = ~0u;
   struct { u32 count; u32 s[64]; } can = { 0, { 0 } }, failed = { 0, { 0 } };
@@ -192,6 +197,7 @@ u32 feed_call(const u32 *ip, int k, u8 *how, int keep_it, int *which)
     if (s[i] == ~0u) continue;
     for (u32 j = 0; r > 0 && j < can.count && j < 64; j++) if (can.s[j] == s[i]) how[i] = 1;
     for (u32 j = 0; r > 0 && j < failed.count && j < 64; j++) if (failed.s[j] == s[i] && !how[i]) how[i] = 2;
+    if (why) { int n = sizeof(int); why[i] = 0; if (how[i] == 2 && net.option) net.option(s[i], 0xFFFF, 0x1007, &why[i], &n); }      /* SO_ERROR: Windows' reason */
     if (how[i] == 1 && keep_it && got == ~0u) { got = s[i]; *which = i; net.mode(got, 0x8004667E, &none); }
     else net.close(s[i]);
   }
@@ -205,7 +211,7 @@ static u32 call_out(char found[16], int *nobody)
   int k = feed_places(ip), which = 0;
   *nobody = !k;
   if (!k) return ~0u;
-  u32 s = feed_call(ip, k, how, 1, &which);
+  u32 s = feed_call(ip, k, how, 0, 1, &which);
   if (s != ~0u) feed_ip_text(found, ip[which]);
   return s;
 }

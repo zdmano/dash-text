@@ -182,7 +182,8 @@ def call_of(n):
         ids = [u32(arg(2) + 4 + 4 * i) for i in range(u32(arg(2)))]
         assert len(ids) <= 62 and all(i in waits for i in ids) and arg(1) == 0
         won = [i for i in ids if sender and called[i] == SENDER]
-        w32(arg(2), len(won), *won); w32(arg(3), 0)
+        lost = [i for i in ids if i not in won] if STORY == "feed-bridge" and len(net) > 60 else []
+        w32(arg(2), len(won), *won); w32(arg(3), len(lost), *lost)
         if not won: current.until = now + 1500; uc.reg_write(R[0], 0); uc.emu_stop(); return
         r = len(won)
     elif n == "select":
@@ -191,6 +192,9 @@ def call_of(n):
     elif n == "recv":
         d = wire.pop(0)
         if d is not None: assert len(d) <= arg(2); uc.mem_write(arg(1), d); r = len(d)
+    elif n == "getsockopt": assert arg(1) == 0xFFFF and arg(2) == 0x1007; w32(arg(3), 10061)
+    elif n == "CeGetCallerTrust": r = 2
+    elif n == "OpenProcess": r = 55
     elif n == "send": raise AssertionError("the app sends something into the network")
     elif n == "GetAdaptersInfo":
         a = bytearray(640); a[268:272] = b"WLAN"; a[416:420] = struct.pack("<I", 71); a[432:432 + len(OWN)] = OWN.encode(); a[448:448 + len(MASK)] = MASK.encode(); a[472:472 + len(GATE)] = GATE.encode()
@@ -222,7 +226,7 @@ def call_of(n):
     elif n in ("Process32First", "Process32Next"):
         assert u32(arg(1)) == 564
         r = found_at[0] < 3
-        if r: w32(arg(1) + 20, 5 + found_at[0]); uc.mem_write(arg(1) + 36, ("prog%d.exe" % found_at[0]).encode("utf-16le") + b"\0\0"); found_at[0] += 1
+        if r: w32(arg(1) + 8, 0x400 + found_at[0]); w32(arg(1) + 20, 5 + found_at[0]); uc.mem_write(arg(1) + 36, ("prog%d.exe" % found_at[0]).encode("utf-16le") + b"\0\0"); found_at[0] += 1
     elif n == "CloseToolhelp32Snapshot": r = 1
     # the car
     elif n == "?GetInstance@QVICIFBuiltInDIM@@SAPAV1@XZ": r = 0x7000F200
@@ -453,9 +457,9 @@ elif STORY == "feed-own":
 elif STORY == "feed-bridge":
     tap(4); advance(2500)
     to = sorted(c[1][4:] for c in net if c[0] == "connect")
-    check("on the car's inner network the devices of the car's Wi-Fi are called: 192.168.55.2 to .14", to == [bytes([192, 168, 55, v]) for v in range(2, 15)])
+    check("on the car's inner network the usual hotspot addresses and the devices of the car's Wi-Fi are called: %d" % len(to), to == sorted([bytes([172, 20, 10, 1]), bytes([192, 168, 2, 1]), bytes([192, 168, 3, 1]), bytes([192, 168, 43, 1])] + [bytes([192, 168, 55, v]) for v in range(2, 15)]))
     check("and the sender is found: %s" % props["feedNote"], "connected to 192.168.55.6" in props["feedNote"])
-    tap(6); advance(2500); check("the report tells who answered", "13 places from 192.168.55.2 to 192.168.55.14, 1.5 s: 192.168.55.6 ANSWERED  12 silent" in props.get("report", ""))
+    tap(6); advance(2500); rep = props.get("report", ""); check("the report tells who answered, and Windows' reason for the others", "17 places" in rep and "ANSWERED, a sender is there: 1, 192.168.55.6" in rep and "turned back with Windows error 10061: 16, 172.20.10.1" in rep)
 elif STORY == "feed-far":
     tap(4); advance(4000)
     check("a gateway that is not a private address is never called, nor a big network searched", not [c for c in net if c[0] in ("connect", "socket")] and "no Wi-Fi" in props["feedNote"])
@@ -464,10 +468,10 @@ elif STORY in ("diag", "diag-stick"):
     rep = props.get("report", "")
     if "-v" in sys.argv: print(rep)
     check("the report has its parts", all(x in rep for x in ("== Windows", "version 7.0 build 2824", "4 cores", "1200 of 2000 MB free", "\\HDD3  mounted, 9000 of 17000 MB free", "\\Windows  folder",
-                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "1 places from 192.168.43.1 to 192.168.43.1, 1.5 s: 192.168.43.1 ANSWERED  0 silent",
+                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.3.1, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.4.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
