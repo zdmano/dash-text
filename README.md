@@ -1,0 +1,111 @@
+# Dash Text
+
+**Your own four lines of text on the driver display of a Volvo with Sensus (SPA cars: XC90, S90, V90, XC60 and their kin).** An app for the head unit,
+installed with the Homebrew store ([SPAppstore](https://github.com/aaayd/SPAppstore)). This repository is also the spappstore repository it is installed from.
+
+![The app on the centre screen: four lines, Show, and the keys](docs/app.png)
+
+> [!CAUTION]
+> **Version 1.0.0 has not been in a car yet.** It was built, and its program file was run in an ARM emulator against stand-ins
+> for the unit (see [Tests](#tests)). Whether a car shows the lines is what the first try will tell. Use it at your own risk.
+
+## Install
+
+On the unit, in Homebrew: **Repositories**, **Add repository**, type
+
+```
+zdmano/dash-text
+```
+
+then install **Dash Text** from the **Apps** tab. It is offered for IHU 3.1 and 3.2.
+
+## Use
+
+1. Open **Dash Text**. On the home screen it shows the four lines, **Show**, and **Edit the lines**.
+2. **Edit the lines** opens the full screen with keys. Tap a line, type. These are replaced each time the lines are sent:
+
+   | Typed | Shown as |
+   |---|---|
+   | `{time}` | `14:05` |
+   | `{date}` | `29.12.2026` |
+   | `{avg}` | the trip computer's average consumption, `7.4 l/100 km` |
+   | `{now}` | what the engine uses at the moment |
+
+3. **Show** puts them where the driver display shows what is playing. **Take off** removes them.
+
+The lines are kept for the next start. Keys work only while the car stands; Show and Take off always do.
+
+## What it does to the car, and what not
+
+- The driver display has a place for the title and artist of what plays. The unit lets every app with a tile fill it, and the
+  car shows the lines of the app that has the car's sound. So **Show asks the car for its sound, and plays nothing: the radio
+  or your phone is silent while the lines are up.** Choose another source and the car shows that one again; the app notices and stops.
+- **Car's sound: left alone** sends the lines without asking. The car may then not show them at all. It is there to find out.
+- Nothing else is touched: not the dials, not the map, no warning, no setting of the car. Nothing is written outside the app's own
+  folder. Nothing of the app runs unless it is opened.
+- With the 8-inch driver display the place may be smaller or show fewer lines.
+
+## What it cannot show
+
+**Oil and coolant temperature are not there to read.** The head unit's own programs know the engine oil *level* and nothing of
+either temperature; those stay in the engine's and the driver display's own computers. What an app can read without touching the
+car's networks is what the head unit is told for its own screens: the trip computer's consumption (used here), the clock,
+units, doors, windows and tyres.
+
+Two things are taken on trust: that the consumption is in tenths, and that it is litres per 100 km when the car's unit
+setting is 0 (only then is the unit written). The log has the numbers as they came.
+
+## If something is wrong
+
+The app writes a log to its own folder on the unit, `\HDD3\Qt\0x000000A7\data\view.log` (`view.1.log` is the run before).
+A log viewer or a dump tool from the store can copy it out. It says which calls the unit took and which it refused.
+
+## Build
+
+On a PC or Mac with Python 3.9 or later. zig brings the compiler; no Volvo or Microsoft files are needed.
+
+```
+pip install ziglang "unicorn>=2" PySide6-Essentials pillow
+
+cd app
+python build.py package       build/pkg: the app's folder as it sits on the unit
+python tests/emulate.py       runs that program in an ARM emulator (after "package")
+python tests/screen.py        taps through the app's screen
+```
+
+The package in `packages/` and the index `spappstore.json` are made from `build/pkg` with SPAppstore's `tools/repo-tool.py add`,
+and looked over with its `check`.
+
+## Tests
+
+`tests/emulate.py` runs the very program file for the unit on an emulated Cortex-A9 and Cortex-A15. Windows CE, Qt, the unit's
+HMI and its two DLLs are stand-ins that note every call. The stories: the sound is asked for before the first line and only
+once; each text is handed over with the count the car goes by; nothing is sent twice within 700 ms; another source taking
+the sound stops the app without a further call; Take off sends empty lines and gives the sound back; nothing of the car's
+is touched before Show; nothing is written outside the app's folder. Every name the program looks up was also compared
+with what the DLLs of an IHU 3.2 export.
+
+**They cannot show that a car answers as the stand-ins do.**
+
+## What is where
+
+| | |
+|---|---|
+| [`app/src/dim.c`](app/src/dim.c) | the lines, the car's sound, the trip computer: **the part to read** |
+| `app/src/main.cpp`, `shell.cpp` | the program's start; its window and tile on the centre screen |
+| `app/qml/` | the app's screen and keys |
+| `app/ihu/`, `sdk/` | the build with zig; the parts of the OpenIHU SDK it uses |
+| `packages/`, `spappstore.json` | what Homebrew downloads |
+
+## Thanks, and licences
+
+[MIT](LICENSE). The program's frame (start, window, tile, build, the emulator's frame) is the display sample of the
+[OpenIHU SDK](https://github.com/x119/OpenIHU), MIT, and `sdk/` holds that SDK's `crt`, `include`, `spec` and one tool:
+[`sdk/LICENSE`](sdk/LICENSE), [`app/licenses/display-sample.txt`](app/licenses/display-sample.txt). That the driver display takes lines
+this way in cars is known from [Lysview](https://github.com/toyomsk/Lysview); no code of it is in here.
+
+## Disclaimer
+
+This is an independent hobby project. It is not affiliated with, authorised, sponsored or endorsed by Volvo Car Corporation or any
+of its suppliers. All product names and trademarks belong to their owners and are used only to say what this works with.
+No Volvo software or firmware is included.
