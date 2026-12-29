@@ -23,7 +23,7 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-far", "diag", "diag-stick"]
+STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick"]
 if len(sys.argv) < 2:
     bad = 0
     for c in [(s, u) for s in STORIES for u in ("3.0", "3.2")]:
@@ -97,13 +97,13 @@ log, props, links, timers, told, written, unknown, sources, order, files, handle
 layout, stopped, tile, hu, listener = (8, 320, 748, 576, 8, 499, 3), None, None, 0, 0
 car = []                                                 # every call to the car, in order: ("lines", [5 texts]), ("sound asked",), ("sound released",), ("dim opened",)
 net, wire, sender = [], [], STORY != "feed-far"          # every network call; what the sender has sent (None: it went away); whether one is there
-GATE = "100.64.0.1" if STORY == "feed-far" else "" if STORY == "feed-own" else "192.168.43.1"
-OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("192.168.43.7", "255.255.255.0")
-SENDER = bytes([192, 168, 55, 6]) if STORY == "feed-own" else bytes([192, 168, 43, 1])
+GATE = "100.64.0.1" if STORY == "feed-far" else "" if STORY == "feed-own" else "198.18.48.17" if STORY == "feed-bridge" else "192.168.43.1"
+OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("198.18.34.1", "255.255.0.0") if STORY == "feed-bridge" else ("192.168.43.7", "255.255.255.0")
+SENDER = bytes([192, 168, 55, 6]) if STORY in ("feed-own", "feed-bridge") else bytes([192, 168, 43, 1])
 called, waits = {}, set()                                # where each socket was told to call; the sockets that do not wait
 ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STORY == "diag-stick" else [])
 REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
-regs, found_at = {}, [0]
+regs, found_at = {0x80000000: ([], []), 0x80000001: ([("Colour", 4, 0xAB)], []), 0x80000002: ([], ["Comm\\Firewall"]), 0x80000003: ([], [])}, [0]
 pending = []                                             # answers of the car that are due: (slot of the listener, value)
 TEXTS = ("note", "feedNote", "report", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3")
 
@@ -146,7 +146,7 @@ def call_of(n):
     elif n == "WriteFile": f = handles[arg(0)][0]; files[f] += bytes(uc.mem_read(arg(1), arg(2))); w32(arg(3), arg(2)); r = 1
     elif n == "ReadFile": h = handles[arg(0)]; d = files[h[0]][h[1]:h[1] + arg(2)]; h[1] += len(d); uc.mem_write(arg(1), d); w32(arg(3), len(d)); r = 1
     elif n == "GetFileSize": r = len(files[handles[arg(0)][0]])
-    elif n == "GetFileAttributesW": f = wstr(arg(0)); r = 0x80 if f in files else 0x10 if f in ("\\HDD3",) else 0xFFFFFFFF
+    elif n == "GetFileAttributesW": f = wstr(arg(0)); r = 0x80 if f in files else 0x10 if f in ("\\HDD3",) or (f == "\\UH10" and STORY == "diag-stick") else 0xFFFFFFFF
     elif n == "MoveFileW": a, b = wstr(arg(0)), wstr(arg(1)); r = a in files; written.append(b); files.update({b: files.pop(a)} if r else {})
     elif n == "DeleteFileW": f = wstr(arg(0)); written.append(f); r = files.pop(f, None) is not None
     elif n == "CreateDirectoryW": written.append(wstr(arg(0))); r = 1
@@ -182,7 +182,7 @@ def call_of(n):
         ids = [u32(arg(2) + 4 + 4 * i) for i in range(u32(arg(2)))]
         assert len(ids) <= 62 and all(i in waits for i in ids) and arg(1) == 0
         won = [i for i in ids if sender and called[i] == SENDER]
-        w32(arg(2), len(won), *won)
+        w32(arg(2), len(won), *won); w32(arg(3), 0)
         if not won: current.until = now + 1500; uc.reg_write(R[0], 0); uc.emu_stop(); return
         r = len(won)
     elif n == "select":
@@ -450,6 +450,12 @@ elif STORY == "feed-own":
     check("on the car's own small Wi-Fi every other address is called, the car's own and the last one not: %s" % to, to[:13] == list(range(2, 15)) and len(to) == 13 and all(c[1][:7] == bytes([2, 0, 0x22, 0x3D, 192, 168, 55]) for c in net if c[0] == "connect"))
     check("the one with a sender is taken: %s" % props["feedNote"], "connected to 192.168.55.6" in props["feedNote"] and net.count(("closesocket",)) == 12)
     wire.append(b"2:From the Mac\n"); tap(1); advance(1500); check("and its lines are shown: %s" % last(), last()[1] == "From the Mac")
+elif STORY == "feed-bridge":
+    tap(4); advance(2500)
+    to = sorted(c[1][4:] for c in net if c[0] == "connect")
+    check("on the car's inner network the devices of the car's Wi-Fi are called: 192.168.55.2 to .14", to == [bytes([192, 168, 55, v]) for v in range(2, 15)])
+    check("and the sender is found: %s" % props["feedNote"], "connected to 192.168.55.6" in props["feedNote"])
+    tap(6); advance(2500); check("the report tells who answered", "13 places from 192.168.55.2 to 192.168.55.14, 1.5 s: 192.168.55.6 ANSWERED  12 silent" in props.get("report", ""))
 elif STORY == "feed-far":
     tap(4); advance(4000)
     check("a gateway that is not a private address is never called, nor a big network searched", not [c for c in net if c[0] in ("connect", "socket")] and "no Wi-Fi" in props["feedNote"])
@@ -458,15 +464,22 @@ elif STORY in ("diag", "diag-stick"):
     rep = props.get("report", "")
     if "-v" in sys.argv: print(rep)
     check("the report has its parts", all(x in rep for x in ("== Windows", "version 7.0 build 2824", "4 cores", "1200 of 2000 MB free", "\\HDD3  mounted, 9000 of 17000 MB free", "\\Windows  folder",
-                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "calling the gateway 192.168.43.1 at port 8765: 0",
+                                                             "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "1 places from 192.168.43.1 to 192.168.43.1, 1.5 s: 192.168.43.1 ANSWERED  0 silent",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.2.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.3.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
+    tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
+    if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
+    else:
+        if "-v" in sys.argv: print(got)
+        check("the registry is on the stick: %s" % rep2.splitlines()[1:2], "4 keys" not in rep2 and "6 keys, 4 values" in rep2 and all(x in got for x in (
+            "[HKEY_LOCAL_MACHINE]", "[HKEY_LOCAL_MACHINE\\Comm\\Firewall]", '"Enabled" = dword:00000001', '"Name" = "cefw"', "[HKEY_LOCAL_MACHINE\\Comm\\Firewall\\Rules]",
+            '"Blob" = hex(3,4 bytes):07000000', "[HKEY_CURRENT_USER]", '"Colour" = dword:000000ab', "[HKEY_CLASSES_ROOT]")))
     if STORY == "diag": check("no stick: the screen says so", "No USB stick" in rep)
     else: check("on the stick too", "Saved as dash-text-diag.txt" in rep and files.get("\\UH10\\dash-text-diag.txt") == files[DATA + "diag.txt"])
 
-other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STORY == "diag-stick" and w == "\\UH10\\dash-text-diag.txt")]
+other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STORY == "diag-stick" and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt"))]
 check("written to: its own folder only %s" % (other[:3] or ""), not other)
 check("no call without a stand-in %s" % (sorted(unknown) or ""), not unknown)
 if "-v" in sys.argv: print("\n".join(log)); print(car)

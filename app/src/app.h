@@ -42,12 +42,16 @@ int net_start(void);                                 /* 1: the unit's network ca
 int net_gateway(char text[16], u32 *ip);             /* 1: the car is on a network with a private gateway */
 void feed_start(void);                               /* reads the saved choice, starts the thread */
 void feed_ask(int on);
+int feed_places(u32 ip[62]);                         /* where a sender may be: how many */
+u32 feed_call(const u32 *ip, int k, u8 *how, int keep_it, int *which);
+void feed_ip_text(char to[16], u32 ip);
 void feed_over(wchar_t lines[LINES][LINE_MOST + 1]); /* puts the lines that were fed over the typed ones */
 void feed_note_get(wchar_t *to);                     /* 120 characters: what the feed does */
 extern volatile int feed_on, feed_count;             /* feed_count goes up whenever the note is new */
 
 /* diag.c: a report of what an app sees on this unit */
 void diag_run(void);
+void diag_registry(void);                            /* the whole registry into a file on the USB stick */
 extern wchar_t diag_report[];
 extern volatile int diag_count, diag_busy;           /* diag_count goes up when a report is done */
 #ifdef __cplusplus

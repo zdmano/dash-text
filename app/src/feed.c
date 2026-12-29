@@ -1,7 +1,7 @@
 /* feed.c - lines for the driver display from a phone or a laptop, with nothing to tap in the car.
  *
  * The app looks for a sender at port 8765 in two places: the car's gateway (the phone or laptop whose hotspot the car is on),
- * and the devices on the car's own Wi-Fi when that is a small network (62 addresses at most). It connects OUT to the first
+ * and the devices on the car's own Wi-Fi (a small network the unit is on, or 192.168.55.2-14 behind the car's Wi-Fi box). It connects OUT to the first
  * that answers and reads text: one line of text per line on the display, as
  *     1:Hello
  *     3:Coffee in {time}
@@ -134,29 +134,51 @@ static int private_one(u32 v)
 }
 static u32 turned(u32 v) { return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24; }
 
-/* Calls every place a sender may be at, all at once, and waits a second and a half for the first that answers.
- * The socket to it, or ~0; "nobody" tells that there was no address to call at all. */
-static u32 call_out(char found[16], int *nobody)
+/* Where a sender may be: a private gateway; the other addresses of a small private network the unit is on; and, when the
+ * unit sits on the car's inner network (198.18.x: the Wi-Fi is then run by another box of the car, which is the unit's
+ * gateway), the addresses that box gives the devices on the car's Wi-Fi, 192.168.55.2 to .14. */
+int feed_places(u32 ip[62])
 {
   static unsigned long long room[8 * 80];
-  u32 ip[62], s[62], one = 1, none = 0, got = ~0u;
   DWORD n = sizeof room;
-  int k = 0;
-  *nobody = 1;
-  if (net.adapters(room, &n)) return ~0u;
+  int k = 0, inner = 0;
+  if (!net_start() || net.adapters(room, &n)) return 0;
   for (const u8 *a = (const u8 *)room; a; a = *(const u8 *const *)a) {
     u32 own = net_ip((const char *)a + 432), mask = turned(net_ip((const char *)a + 448)), gate = net_ip((const char *)a + 472);
-    if (!private_one(own)) continue;
+    if ((own & 0xFEFF) == 0x12C6 && gate) inner = 1;    /* 198.18.0.0/15 */
     if (private_one(gate) && k < 62) ip[k++] = gate;
+    if (!private_one(own)) continue;
     u32 hosts = ~mask, first = turned(own) & mask;
     if (hosts < 3 || hosts > 63) continue;             /* a big network is not searched */
     for (u32 v = first + 1; v < first + hosts && k < 62; v++) if (turned(v) != own && turned(v) != gate) ip[k++] = turned(v);
   }
-  if (!k) return ~0u;
-  *nobody = 0;
+  for (u32 v = 2; inner && v <= 14 && k < 62; v++) ip[k++] = 0x0037A8C0 | v << 24;      /* 192.168.55.v */
+  return k;
+}
+
+void feed_ip_text(char to[16], u32 ip)
+{
+  int at = 0;
+  for (int b = 0; b < 4; b++) {
+    unsigned v = ip >> (8 * b) & 255;
+    if (v >= 100) to[at++] = (char)('0' + v / 100);
+    if (v >= 10) to[at++] = (char)('0' + v / 10 % 10);
+    to[at++] = (char)('0' + v % 10);
+    if (b < 3) to[at++] = '.';
+  }
+  to[at] = 0;
+}
+
+/* Calls all of them at once, port 8765, and waits a second and a half. how[i]: 1 it answered, 2 it said no (a device is there,
+ * without a sender), 0 silence. Gives the socket to the first that answered if it is to be kept, else ~0 and all are closed. */
+u32 feed_call(const u32 *ip, int k, u8 *how, int keep_it, int *which)
+{
+  u32 s[62], one = 1, none = 0, got = ~0u;
   struct { u32 count; u32 s[64]; } can = { 0, { 0 } }, failed = { 0, { 0 } };
+  if (!net.mode) return ~0u;
   for (int i = 0; i < k; i++) {
     struct { short family; unsigned short port; u32 ip; char zero[8]; } to = { 2, 0x3D22 /* 8765 */, ip[i], { 0 } };
+    how[i] = 0;
     s[i] = net.socket(2, 1, 0);
     if (s[i] == ~0u) continue;
     net.mode(s[i], 0x8004667E, &one);                  /* FIONBIO: the call does not wait */
@@ -168,23 +190,24 @@ static u32 call_out(char found[16], int *nobody)
   int r = can.count ? net.select(0, 0, &can, &failed, &most) : 0;
   for (int i = 0; i < k; i++) {
     if (s[i] == ~0u) continue;
-    int yes = 0;
-    for (u32 j = 0; r > 0 && j < can.count && j < 64; j++) if (can.s[j] == s[i]) yes = 1;
-    if (yes && got == ~0u) {
-      int at = 0;
-      got = s[i];
-      net.mode(got, 0x8004667E, &none);
-      for (int b = 0; b < 4; b++) {
-        unsigned v = ip[i] >> (8 * b) & 255;
-        if (v >= 100) found[at++] = (char)('0' + v / 100);
-        if (v >= 10) found[at++] = (char)('0' + v / 10 % 10);
-        found[at++] = (char)('0' + v % 10);
-        if (b < 3) found[at++] = '.';
-      }
-      found[at] = 0;
-    } else net.close(s[i]);
+    for (u32 j = 0; r > 0 && j < can.count && j < 64; j++) if (can.s[j] == s[i]) how[i] = 1;
+    for (u32 j = 0; r > 0 && j < failed.count && j < 64; j++) if (failed.s[j] == s[i] && !how[i]) how[i] = 2;
+    if (how[i] == 1 && keep_it && got == ~0u) { got = s[i]; *which = i; net.mode(got, 0x8004667E, &none); }
+    else net.close(s[i]);
   }
   return got;
+}
+
+static u32 call_out(char found[16], int *nobody)
+{
+  u32 ip[62];
+  u8 how[62];
+  int k = feed_places(ip), which = 0;
+  *nobody = !k;
+  if (!k) return ~0u;
+  u32 s = feed_call(ip, k, how, 1, &which);
+  if (s != ~0u) feed_ip_text(found, ip[which]);
+  return s;
 }
 
 static DWORD feed_thread(void *unused)

@@ -45,7 +45,7 @@ A phone or a laptop on the same Wi-Fi as the car can write the lines: either the
 1. On the device, run a sender that waits at port 8765, for a try [`app/tools/feed.py`](app/tools/feed.py): `python feed.py`
 2. In the app, tap **Feed: off** so that it reads **Feed: on**, and **Show**.
 
-The app calls the hotspot's device (the car's gateway) and, when the car's own Wi-Fi is a small network (62 addresses at most), every device on it, and reads lines of text from the first that answers, each `<line 1 to 4>:<text>`:
+The app calls the hotspot's device (the car's gateway) and, the devices on the car's own Wi-Fi (in the cars seen so far another box of the car runs that Wi-Fi and gives its devices 192.168.55.2 to .14; the app calls those), and reads lines of text from the first that answers, each `<line 1 to 4>:<text>`:
 
 ```
 1:Hello from the phone
@@ -65,6 +65,9 @@ back and the app looks for it again. The choice is kept for the next start.
 and their addresses, whether an app gets a socket and may wait at a port, the firewall's settings, the programs that run, and
 the trip computer's raw numbers. It only reads. With a USB stick in, the report is also written to `dash-text-diag.txt` on it.
 It holds no name, phone book, destination or password, but it does hold the car's network addresses: look at it before you pass it on.
+
+**Registry to USB** on that screen writes the unit's whole Windows registry to `dash-text-registry.txt` on the stick, reading only.
+**That file holds what the unit remembers, which may include Wi-Fi passwords and paired phones. Keep it to yourself.**
 
 ## What it does to the car, and what not
 

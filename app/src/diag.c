@@ -96,14 +96,24 @@ static void network(void)
     ADD(L"waiting at port 8765: bind %d (error %d), listen %d (error %d)", b, be, l, le);
   }
   net.close(s);
-  if (net_gateway(gate, &ip)) {
-    struct { short family; unsigned short port; u32 ip; char zero[8]; } to = { 2, 0x3D22, ip, { 0 } };
-    u32 t0 = GetTickCount();
-    s = net.socket(2, 1, 0);
-    int c = s == ~0u ? -1 : net.connect(s, &to, 16), ce = c ? net.error() : 0;
-    ADD(L"calling the gateway %s at port 8765: %d (error %d) after %u ms; 0 is a sender that answered, error 10061 a device that is there without one", wide(gate, 15), c, ce, GetTickCount() - t0);
-    if (s != ~0u) net.close(s);
-  } else ADD(L"no gateway with a private address: the car is on no hotspot");
+  u32 place[62];
+  u8 how[62];
+  int k = feed_places(place), which = 0;
+  (void)gate; (void)ip;
+  if (!k) { ADD(L"the feed has no place to call: no private gateway, no small private network, not on the car's inner network"); return; }
+  feed_call(place, k, how, 0, &which);
+  wchar_t row[400];
+  int at_row = 0, silent = 0;
+  for (int i = 0; i < k; i++) {
+    char t[16];
+    feed_ip_text(t, place[i]);
+    if (how[i]) at_row += wsprintfW(row + at_row, L"%s %s  ", wide(t, 15), how[i] == 1 ? L"ANSWERED" : L"said no");
+    else silent++;
+  }
+  row[at_row] = 0;
+  { char t0[16], t1[16]; feed_ip_text(t0, place[0]); feed_ip_text(t1, place[k - 1]);
+    ADD(L"the feed's calls at port 8765, %d places from %s to %s, 1.5 s: %s%d silent", k, wide(t0, 15), wide(t1, 15), row, silent); }
+  ADD(L"(answered: a sender is there. said no: a device is there without a sender, so the way is open. all silent: the calls do not get there)");
 }
 
 static int lines_left;
@@ -230,6 +240,132 @@ static DWORD diag_thread(void *unused)
   diag_count++;
   diag_busy = 0;
   return 0;
+}
+
+/* ---- the whole registry, into a file on the USB stick. Read only. It holds what the unit remembers, passwords and paired phones
+ * among it: the file is the owner's to keep to themselves. ---- */
+static HANDLE rf;
+static char rb[32768];
+static int rn;
+static u32 rbytes, rkeys, rvalues;
+static wchar_t rpath[1200];
+
+static void rflush(void) { DWORD put = 0; if (rn) { WriteFile(rf, rb, (DWORD)rn, &put, 0); rbytes += (u32)rn; rn = 0; } }
+static void rput(const wchar_t *t)
+{
+  for (; *t; t++) {
+    unsigned c = *t;
+    if (rn > 32700) rflush();
+    if (c < 0x80) rb[rn++] = (char)c;
+    else if (c < 0x800) { rb[rn++] = (char)(0xC0 | c >> 6); rb[rn++] = (char)(0x80 | (c & 63)); }
+    else { rb[rn++] = (char)(0xE0 | c >> 12); rb[rn++] = (char)(0x80 | (c >> 6 & 63)); rb[rn++] = (char)(0x80 | (c & 63)); }
+  }
+}
+
+static void rwalk(HANDLE key, int length, int depth)
+{
+  static union { DWORD number; wchar_t text[8200]; u8 bytes[16400]; } d;
+  static wchar_t line[80];
+  rput(L"\r\n["); rput(rpath); rput(L"]\r\n");
+  rkeys++;
+  for (DWORD i = 0; i < 100000; i++) {
+    wchar_t n[260];
+    DWORD nn = 260, dn = sizeof d - 4, type = 0;
+    n[0] = 0;
+    long r = reg.value(key, i, n, &nn, 0, &type, &d, &dn);
+    n[259] = 0;
+    if (r == 234) { rput(L"\""); rput(n); rput(L"\" = (longer than 16 kB, left out)\r\n"); continue; }
+    if (r) break;
+    rvalues++;
+    if (dn > sizeof d - 4) dn = sizeof d - 4;
+    rput(L"\""); rput(n); rput(L"\" = ");
+    if (type == 4 && dn >= 4) { wsprintfW(line, L"dword:%08x\r\n", d.number); rput(line); }
+    else if (type == 1 || type == 2 || type == 7) {
+      DWORD m = dn / 2;
+      while (m && !d.text[m - 1]) m--;
+      for (DWORD j = 0; j < m; j++) if (!d.text[j]) d.text[j] = L'|';      /* between the texts of a list */
+      d.text[m] = 0;
+      rput(L"\""); rput(d.text); rput(L"\"\r\n");
+    } else {
+      wsprintfW(line, L"hex(%u,%u bytes):", type, dn); rput(line);
+      for (DWORD j = 0; j < dn; j++) {
+        if (rn > 32700) rflush();
+        rb[rn++] = "0123456789abcdef"[d.bytes[j] >> 4]; rb[rn++] = "0123456789abcdef"[d.bytes[j] & 15];
+      }
+      rput(L"\r\n");
+    }
+  }
+  for (DWORD i = 0; depth < 24 && i < 100000; i++) {
+    wchar_t n[260];
+    DWORD nn = 260;
+    HANDLE k = 0;
+    if (reg.key(key, i, n, &nn, 0, 0, 0, 0)) break;
+    n[259] = 0;
+    int l = length, j = 0;
+    while (n[j]) j++;
+    if (l + j + 2 > 1190 || reg.open(key, n, 0, 0, &k)) continue;
+    rpath[l++] = L'\\';
+    for (j = 0; n[j]; j++) rpath[l++] = n[j];
+    rpath[l] = 0;
+    rwalk(k, l, depth + 1);
+    rpath[length] = 0;
+    reg.close(k);
+  }
+}
+
+static DWORD registry_thread(void *unused)
+{
+  static const struct { u32 key; const wchar_t *name; } top[4] = {
+    { 0x80000002u, L"HKEY_LOCAL_MACHINE" }, { 0x80000001u, L"HKEY_CURRENT_USER" }, { 0x80000003u, L"HKEY_USERS" }, { 0x80000000u, L"HKEY_CLASSES_ROOT" } };
+  HANDLE core = dll_load(L"coredll.dll");
+  wchar_t path[60];
+  (void)unused;
+  reg.open = dll_function(core, "RegOpenKeyExW");
+  reg.close = dll_function(core, "RegCloseKey");
+  reg.key = dll_function(core, "RegEnumKeyExW");
+  reg.value = dll_function(core, "RegEnumValueW");
+  at = 0;
+  rf = INVALID_HANDLE_VALUE;
+  for (int i = 1; i <= 9 && rf == INVALID_HANDLE_VALUE; i++) {
+    wsprintfW(path, L"\\UH%u0", i);
+    DWORD a = GetFileAttributesW(path);
+    if (a == 0xFFFFFFFFu || !(a & 0x10)) continue;
+    wsprintfW(path, L"\\UH%u0\\dash-text-registry.txt", i);
+    rf = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  }
+  if (!reg.open || !reg.close || !reg.key || !reg.value) ADD(L"This unit does not let an app read the registry.");
+  else if (rf == INVALID_HANDLE_VALUE) ADD(L"No USB stick to write the registry to. Put one in and tap Registry again.");
+  else {
+    u32 t0 = GetTickCount();
+    rn = 0; rbytes = rkeys = rvalues = 0;
+    for (int i = 0; i < 4; i++) {
+      int l = 0;
+      for (; top[i].name[l]; l++) rpath[l] = top[i].name[l];
+      rpath[l] = 0;
+      rwalk((HANDLE)top[i].key, l, 0);
+    }
+    rflush();
+    FlushFileBuffers(rf);
+    CloseHandle(rf);
+    LOG("[diag] the registry: %u keys, %u values, %u bytes", rkeys, rvalues, rbytes);
+    ADD(L"The registry is on the USB stick as dash-text-registry.txt:");
+    ADD(L"%u keys, %u values, %u kB, in %u s.", rkeys, rvalues, rbytes >> 10, (GetTickCount() - t0) / 1000u);
+    ADD(L"");
+    ADD(L"It holds what the unit remembers, and that may include Wi-Fi passwords and paired phones.");
+    ADD(L"Keep the file to yourself.");
+  }
+  diag_count++;
+  diag_busy = 0;
+  return 0;
+}
+
+void diag_registry(void)
+{
+  DWORD id;
+  if (diag_busy) return;
+  diag_busy = 1;
+  HANDLE h = CreateThread(0, 0x40000, registry_thread, 0, 0x10000, &id);
+  if (h) CloseHandle(h); else { diag_busy = 0; LOG("[diag] the thread cannot be started, error %u", GetLastError()); }
 }
 
 void diag_run(void)

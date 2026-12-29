@@ -97,6 +97,7 @@ check("Diagnose asks for a report and shows that it is on its way", asked == [6]
 root.setProperty("report", "Dash Text 1.1.0, report\n== Windows\nversion 7.0 build 2824\n" + "\n".join("line %d of the report, long enough to wrap around the edge of the sheet at least once or twice" % i for i in range(60)))
 check("the report is shown", "build 2824" in find(root, "report").property("text"))
 save("diag")
+asked.clear(); tap("diag registry"); check("Registry to USB asks for the registry", asked == [7])
 asked.clear(); tap("diag again"); check("Again asks once more", asked == [6] and "Looking" in find(root, "report").property("text"))
 tap("diag back"); check("Back: the lines and the keys again", find(root, "show").parentItem().isVisible() and find(root, "key:q").parentItem().parentItem().isVisible())
 root.setProperty("feed", 0); root.setProperty("shown", 1); asked.clear()

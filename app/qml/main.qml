@@ -161,13 +161,14 @@ Item {
                     id: words
                     objectName: "report"
                     x: 10; y: 10; width: sheet.width - 20; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: "#d5dde5"; font.pixelSize: 15
-                    text: plane.report !== "" ? plane.report : "Looking at the unit. This takes up to half a minute when the car is on a Wi-Fi."
+                    text: plane.report !== "" ? plane.report : "Looking at the unit. This can take a minute."
                 }
             }
             Row {
                 y: parent.height - 64; spacing: 10
                 Btn { objectName: "diag back"; width: 200; fill: true; label: "Back"; onClicked: plane.diag = false }
                 Btn { objectName: "diag again"; width: 200; size: 20; label: "Again"; onClicked: { plane.report = ""; plane.asked(6) } }
+                Btn { objectName: "diag registry"; width: 280; size: 20; label: "Registry to USB"; onClicked: { plane.report = ""; plane.asked(7) } }
             }
         }
     }

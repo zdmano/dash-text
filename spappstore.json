@@ -6,13 +6,13 @@
     {
       "id": "0x000000A7",
       "name": "Dash Text",
-      "version": "1.2.0",
-      "versionCode": 120,
+      "version": "1.3.0",
+      "versionCode": 130,
       "summary": "Your own four lines of text on the driver display, typed in the car or fed live from a phone or laptop on the car's Wi-Fi. With a diagnostics report.",
       "author": "zdmano",
-      "url": "packages/0x000000A7-1.2.0.zip",
-      "size": 48512,
-      "sha256": "844eb1dde6ec801068943e9880a5477db8c421c7661c94345215ea7b5bdeb48c",
+      "url": "packages/0x000000A7-1.3.0.zip",
+      "size": 50951,
+      "sha256": "b5ab8aab213a974cecaf5530a11a8d8c47132e401c6a714b628b74f941d03ef7",
       "ihu": [
         "3.1",
         "3.2"

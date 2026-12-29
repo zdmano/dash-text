@@ -145,6 +145,7 @@ public:
     if (what >= 0 && what <= 3) dim_ask(what);
     else if (what == 4 || what == 5) feed_ask(what == 4);
     else if (what == 6) diag_run();
+    else if (what == 7) diag_registry();
     beat();
   }
 
