@@ -79,6 +79,12 @@ It holds no name, phone book, destination or password, but it does hold the car'
 **Registry to USB** on that screen writes the unit's whole Windows registry to `dash-text-registry.txt` on the stick, reading only.
 **That file holds what the unit remembers, which may include Wi-Fi passwords and paired phones. Keep it to yourself.**
 
+**Signals** on that screen (from 1.6.0, not yet confirmed in a car) listens to what the car tells Qt apps through the unit's own
+library, the way Volvo's downloadable apps do: doors, windows, sunroof, the trip computer with the range, tyre state, night mode
+and the power mode. It shows the raw numbers and writes every change as a line to `dash-text-signals.txt` on the stick, until
+**Stop signals** or **Back**. It asks nothing of the car and sets nothing; the one message it sends is to the unit's own
+program, to say the power mode once more. What the numbers mean is still to be worked out: that is what the file is for.
+
 ## What it does to the car, and what not
 
 - The driver display has a place for the title and artist of what plays. The unit lets every app with a tile fill it, and the
@@ -91,7 +97,7 @@ It holds no name, phone book, destination or password, but it does hold the car'
 
 ## What it cannot show
 
-**Oil and coolant temperature and the battery's voltage are not there to read.** (The unit's hidden service menu gets the voltage by asking the car-side processor for it; this app asks that processor nothing.) The head unit's own programs know the engine oil *level* and nothing of
+**Oil and coolant temperature are not there to read, and the app does not read the battery's voltage.** (The car-side processor does tell the head unit the voltage, the speed and more; this app does not listen to that processor yet, and asks it nothing.) The head unit's own programs know the engine oil *level* and nothing of
 either temperature; those stay in the engine's and the driver display's own computers. What an app can read without touching the
 car's networks is what the head unit is told for its own screens: the trip computer's consumption (used here), the clock,
 units, doors, windows and tyres.
