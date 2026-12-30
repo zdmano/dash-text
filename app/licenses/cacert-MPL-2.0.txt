@@ -1,0 +1,10 @@
+cacert.pem in this package is the list of certificate authorities that Mozilla ships with its products, in the form the
+"certifi" Python package distributes it (https://github.com/certifi/python-certifi), copied unchanged when the package was
+built. The app adds it to the certificates the head unit's Qt trusts, so that today's https servers can be checked.
+
+The list is made available under the Mozilla Public License, version 2.0. A copy of the licence is at
+https://www.mozilla.org/MPL/2.0/ . The file itself is the "Source Code Form": it is plain text, and it is in this package as
+it was received.
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.

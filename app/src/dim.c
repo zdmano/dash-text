@@ -6,7 +6,7 @@
  * Nothing else of the driver display is touched: not the dials, not the map, no warning.
  *
  * The names of the calls and how their arguments are handed over are those the unit's own DLL exports; that they work
- * this way in cars is known from Lysview (github.com/toyomsk/Lysview), which shows the phone's song with them.
+ * this way in cars was seen with version 1.0.0 of this app in a 2018 XC90 (IHU 3.2).
  *
  * In a line as it is typed, these are replaced each time it is sent:
  *   {time} 14:05   {date} 29.12.2026   {avg} the trip computer's average   {now} what the engine uses at the moment

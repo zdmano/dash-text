@@ -116,6 +116,7 @@ extern "C" int ihu_main(void)
   }
   dim_start();
   feed_start();
+  log_start(view->engine());                              /* reads what was kept; the network is left alone until Check is tapped */
   shell_qml_loaded(shell);
   ihu_log(L"[view] entering the event loop");
   int rc = QGuiApplication::exec();

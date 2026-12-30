@@ -12,6 +12,7 @@ typedef unsigned char u8;
 
 /* main.cpp */
 extern wchar_t g_data[300];                          /* "\HDD3\Qt\0x000000A7\data\" */
+extern wchar_t g_base[260];                          /* the package folder, "\HDD3\Qt\0x000000A7\" */
 HANDLE dll_load(const wchar_t *name);
 void *dll_function(HANDLE dll, const char *name);    /* with a line in the log if it is not there */
 int keep(const wchar_t *path, const void *what, DWORD n);       /* 1: all of it is on the disk */
@@ -54,9 +55,29 @@ extern volatile u32 feed_permit_code;             /* feed_count goes up whenever
 /* diag.c: a report of what an app sees on this unit */
 void diag_run(void);
 void diag_signals(int on);                           /* listens to what the car tells Qt apps, and writes it down */
+int diag_recording(void);                           /* 1: it does so now */
+extern wchar_t diag_signals_text[];                  /* what the Car page says of it */
+extern volatile int diag_signals_count;              /* goes up when that text or the raw values are new */
+int diag_signals_get(wchar_t now[112], wchar_t first[112]);    /* the raw values as hex, now and at the start of the recording; 1: there are some */
 void diag_registry(void);                            /* the whole registry into a file on the USB stick */
 extern wchar_t diag_report[];
 extern volatile int diag_count, diag_busy;           /* diag_count goes up when a report is done */
+
+/* log.c: reports to the owner's own log server */
+struct log_show {                                    /* what the Logging page shows */
+  wchar_t car[32], host[128], checked[24], last[160], found[128], steps[3000];
+  int saved, send, needs, token, busy;               /* found: the address a Check has just found good, to be saved */
+};
+struct log_request { int id, post; wchar_t url[220], token[80]; const wchar_t *body; };
+void log_start(void *engine);                        /* reads what was kept; the network is not touched */
+void log_ask(int what, const wchar_t *text);         /* a button of the Logging page */
+void log_done(int id, int status, const wchar_t *answer);       /* the screen's request is over */
+void log_tick(void);                                 /* five times a second, on the screen's thread */
+void log_made(int what);                             /* a Diagnose report (0) or a Signals recording (1) was just made */
+void log_show_get(struct log_show *to);
+int log_request_get(struct log_request *to);         /* 1: the screen is to make this request now */
+void log_diag_line(wchar_t *to);                     /* 400 characters: for the Diagnose report */
+extern volatile int log_count, log_req;              /* go up when the page has something new to show, a request to make */
 #ifdef __cplusplus
 }
 #endif

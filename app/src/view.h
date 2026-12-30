@@ -7,7 +7,6 @@
 inline void *operator new(unsigned int, void *p) { return p; }
 
 extern const QMetaObject *const qobject_meta_import __asm__("__imp_?staticMetaObject@QObject@@2UQMetaObject@@B");
-extern wchar_t g_base[260];                          /* the package folder, "\\HDD3\\Qt\\0x000000A7\\" */
 
 /* shell.cpp */
 class Shell;

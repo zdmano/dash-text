@@ -9,11 +9,11 @@
 
 /* ---- meta-object of Shell ---------------------------------------------------- */
 
-enum { SHELL_NAMES = 8, SHELL_SLOTS = 6 };
+enum { SHELL_NAMES = 10, SHELL_SLOTS = 8 };
 
 static const struct {
   QByteArrayData data[SHELL_NAMES];
-  char chars[48];
+  char chars[64];
 } shell_strings = {
   { /* the last number: where the text starts, counted from its own entry */
     { -1, 5, 0, (SHELL_NAMES - 0) * 16 + 0 },      /* 0 "Shell" */
@@ -24,8 +24,10 @@ static const struct {
     { -1, 6, 0, (SHELL_NAMES - 5) * 16 + 28 },     /* 5 "onFull" */
     { -1, 5, 0, (SHELL_NAMES - 6) * 16 + 35 },     /* 6 "onAsk" */
     { -1, 6, 0, (SHELL_NAMES - 7) * 16 + 41 },     /* 7 "onLine" */
+    { -1, 5, 0, (SHELL_NAMES - 8) * 16 + 48 },     /* 8 "onNet" */
+    { -1, 9, 0, (SHELL_NAMES - 9) * 16 + 54 },     /* 9 "onNetDone" */
   },
-  "Shell\0onWill\0\0onDid\0onFrame\0onFull\0onAsk\0onLine"
+  "Shell\0onWill\0\0onDid\0onFrame\0onFull\0onAsk\0onLine\0onNet\0onNetDone"
 };
 
 static const unsigned shell_data[] = {
@@ -39,12 +41,14 @@ static const unsigned shell_data[] = {
   0,        /* flags */
   0,        /* signal count */
   /* slots: name, argc, parameters, tag, flags (public slot) */
-  1, 0, 44, 2, 0x0a,  /* onWill */
-  3, 0, 45, 2, 0x0a,  /* onDid */
-  4, 0, 46, 2, 0x0a,  /* onFrame */
-  5, 0, 47, 2, 0x0a,  /* onFull */
-  6, 1, 48, 2, 0x0a,  /* onAsk */
-  7, 2, 51, 2, 0x0a,  /* onLine */
+  1, 0, 54, 2, 0x0a,  /* onWill */
+  3, 0, 55, 2, 0x0a,  /* onDid */
+  4, 0, 56, 2, 0x0a,  /* onFrame */
+  5, 0, 57, 2, 0x0a,  /* onFull */
+  6, 1, 58, 2, 0x0a,  /* onAsk */
+  7, 2, 61, 2, 0x0a,  /* onLine */
+  8, 2, 66, 2, 0x0a,  /* onNet */
+  9, 3, 71, 2, 0x0a,  /* onNetDone */
   /* parameters: return type (43 = void), types (2 = int, 10 = QString), names (none) */
   43,
   43,
@@ -52,6 +56,8 @@ static const unsigned shell_data[] = {
   43,
   43, 2, 2,
   43, 2, 10, 2, 2,
+  43, 2, 10, 2, 2,
+  43, 2, 2, 10, 2, 2, 2,
   0
 };
 
@@ -87,7 +93,7 @@ public:
   QQuickView *const view;
 
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
-    : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false), frames(0), blank(0), described(0), last(), pulse(0), told_note(0), told_shown(-1), told_drives(-1), told_sound(-1), told_take(-1), told_sent(-1), told_feed(-1), told_fed(0), told_report(0), told_typed(false) {}
+    : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false), frames(0), blank(0), described(0), last(), pulse(0), told_note(0), told_shown(-1), told_drives(-1), told_sound(-1), told_take(-1), told_sent(-1), told_feed(-1), told_fed(0), told_report(0), told_signals(0), told_log(0), told_req(0), told_typed(false) {}
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
   void *qt_metacast(const char *name) override
@@ -147,6 +153,8 @@ public:
     else if (what == 6) diag_run();
     else if (what == 7) diag_registry();
     else if (what == 8 || what == 9) diag_signals(what == 8);
+    else if (what >= 20 && what <= 22) { look[0] = what - 20; look_keep(); }       /* the look: night, day, as the car has it */
+    else if (what >= 30 && what <= 34) { look[1] = what - 30; look_keep(); }       /* and the accent colour */
     beat();
   }
 
@@ -157,10 +165,28 @@ public:
     if (t && !dim_drives) dim_line(which, t);
   }
 
+  /* the Logging page (log.c): a button with what was typed; and the answer to the request the screen made for it */
+  void onNet(int what, const QString &text)
+  {
+    const wchar_t *t = (const wchar_t *)text.utf16();
+    ihu_log(L"[view] logging: asked for %d", what);
+    log_ask(what, t ? t : L"");
+    beat();
+  }
+
+  void onNetDone(int id, int status, const QString &answer)
+  {
+    const wchar_t *t = (const wchar_t *)answer.utf16();
+    log_done(id, status, t ? t : L"");
+    beat();
+  }
+
   /* the QML is there: show the window if the unit already gave the app its place */
   void start()
   {
     loaded = true;
+    look[0] = look[1] = 0;
+    look_read();
     pulse = startTimer(200, Qt::CoarseTimer);
     if (!sysui) {                                      /* no way to ask the unit: just show it */
       last.width = 768; last.height = 1024; last.layoutState = 4;
@@ -216,6 +242,24 @@ protected:
   }
 
 private:
+  /* the look the owner chose is kept in the app's folder */
+  void look_keep()
+  {
+    wchar_t path[320];
+    wsprintfW(path, L"%slook.bin", g_data);
+    keep(path, look, sizeof look);
+    told_typed = false;
+  }
+  void look_read()
+  {
+    wchar_t path[320];
+    DWORD n = 0;
+    wsprintfW(path, L"%slook.bin", g_data);
+    int *b = (int *)ihu_read_file(path, &n);
+    if (b && n == sizeof look && b[0] >= 0 && b[0] <= 2 && b[1] >= 0 && b[1] <= 4) { look[0] = b[0]; look[1] = b[1]; }
+    if (b) ihu_free(b);
+  }
+
   void say(QObject *root, const char *name, const wchar_t *t)
   {
     void *q;
@@ -230,7 +274,13 @@ private:
     static const char *const typed[LINES] = { "typed0", "typed1", "typed2", "typed3" }, *const sent[LINES] = { "sent0", "sent1", "sent2", "sent3" };
     QObject *root = reinterpret_cast<QObject *>(view->rootObject());
     if (!root) return;
-    if (!told_typed) { told_typed = true; for (int i = 0; i < LINES; i++) say(root, typed[i], dim_typed[i]); }      /* once: the lines of the last time */
+    if (!told_typed) {                                 /* once: the lines of the last time, the look, the version */
+      told_typed = true;
+      for (int i = 0; i < LINES; i++) say(root, typed[i], dim_typed[i]);
+      root->setProperty("look", QVariant(look[0]));
+      root->setProperty("accent", QVariant(look[1]));
+      say(root, "version", APP_VERSION);
+    }
     int on = dim_on,  drives = dim_drives, sound = dim_sound, take = dim_take, count = dim_sent_count;
     const wchar_t *note = dim_note;
     if (on != told_shown) { told_shown = on; root->setProperty("shown", QVariant(on)); }
@@ -243,6 +293,36 @@ private:
     if (feed != told_feed) { told_feed = feed; root->setProperty("feed", QVariant(feed)); }
     if (fed != told_fed) { wchar_t t[120]; told_fed = fed; feed_note_get(t); say(root, "feedNote", t); }
     if (report != told_report) { told_report = report; say(root, "report", diag_report); }
+    root->setProperty("busy", QVariant((int)diag_busy));
+    int signals = diag_signals_count;
+    if (signals != told_signals) {
+      static wchar_t now[112], first[112];
+      told_signals = signals;
+      int have = diag_signals_get(now, first);
+      say(root, "signalsText", diag_signals_text);
+      say(root, "rawNow", have ? now : L"");
+      say(root, "rawFirst", have ? first : L"");
+    }
+    log_tick();                                        /* the Logging page: what is Qt's to do is done on this thread */
+    int news = log_count, req = log_req;
+    if (news != told_log) {
+      static struct log_show v;
+      told_log = news;
+      log_show_get(&v);
+      say(root, "carId", v.car); say(root, "logHost", v.saved ? v.host : L""); say(root, "logChecked", v.checked); say(root, "logLast", v.last);
+      say(root, "logFound", v.found); say(root, "logSteps", v.steps);
+      root->setProperty("logSend", QVariant(v.send)); root->setProperty("logNeeds", QVariant(v.needs));
+      root->setProperty("logToken", QVariant(v.token)); root->setProperty("logBusy", QVariant(v.busy));
+    }
+    if (req != told_req) {
+      static struct log_request r;
+      told_req = req;
+      if (log_request_get(&r)) {                         /* the number last: it is what sets the screen off */
+        say(root, "reqUrl", r.url); say(root, "reqToken", r.token); say(root, "reqBody", r.body);
+        root->setProperty("reqPost", QVariant(r.post));
+        root->setProperty("reqId", QVariant(r.id));
+      }
+    }
   }
 
   void watch()
@@ -270,8 +350,9 @@ private:
 
   int pulse;                                           /* the timer of beat */
   const wchar_t *told_note;                            /* what the QML has been told */
-  int told_shown, told_drives, told_sound, told_take, told_sent, told_feed, told_fed, told_report;
+  int told_shown, told_drives, told_sound, told_take, told_sent, told_feed, told_fed, told_report, told_signals, told_log, told_req;
   bool told_typed;
+  int look[2];                                         /* 0 night, 1 day, 2 as the car has it; the accent colour, 0 to 4 */
 };
 
 static void shell_static_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
@@ -284,6 +365,8 @@ static void shell_static_metacall(QObject *o, QMetaObject::Call c, int id, void 
   else if (id == 3) s->onFull();
   else if (id == 4) s->onAsk(*static_cast<int *>(a[1]));
   else if (id == 5) s->onLine(*static_cast<int *>(a[1]), *static_cast<const QString *>(a[2]));
+  else if (id == 6) s->onNet(*static_cast<int *>(a[1]), *static_cast<const QString *>(a[2]));
+  else if (id == 7) s->onNetDone(*static_cast<int *>(a[1]), *static_cast<int *>(a[2]), *static_cast<const QString *>(a[3]));
 }
 
 static void link_signal(QObject *sender, const char *signal, QObject *receiver, const char *slot, const wchar_t *what,
@@ -343,6 +426,8 @@ void shell_qml_loaded(Shell *shell)
     link_signal(root, "2fullScreenAsked()", shell, "1onFull()", L"fullScreenAsked");
     link_signal(root, "2asked(int)", shell, "1onAsk(int)", L"asked");
     link_signal(root, "2typed(int,QString)", shell, "1onLine(int,QString)", L"typed");
+    link_signal(root, "2net(int,QString)", shell, "1onNet(int,QString)", L"net");
+    link_signal(root, "2netDone(int,int,QString)", shell, "1onNetDone(int,int,QString)", L"netDone");
   } else ihu_log(L"[view] the QML did not load");
   shell->start();
 }

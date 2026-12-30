@@ -13,6 +13,7 @@ the same way, nor what the driver display makes of the lines.
 
 The emulator's frame (loading the program, threads, timers, Qt's signals) is that of the OpenIHU SDK's display sample, MIT licence:
 see licenses/display-sample.txt."""
+import json
 import os
 import re
 import struct
@@ -23,7 +24,8 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick", "signals", "signals-stick"]
+STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick", "signals", "signals-stick",
+           "log-start", "log-refuse", "log-check", "log-bad", "log-timeout", "log-upload", "log-bare"]
 if len(sys.argv) < 2:
     bad = 0
     for c in [(s, u) for s in STORIES for u in ("3.0", "3.2")]:
@@ -42,7 +44,7 @@ uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20));
 u32 = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
 i32 = lambda a: struct.unpack("<i", uc.mem_read(a, 4))[0]
 w32 = lambda a, *v: uc.mem_write(a, struct.pack("<%dI" % len(v), *[x & 0xFFFFFFFF for x in v]))
-uc.mem_map(HEAP, 0x04000000); uc.mem_map(STUBS, 0x100000); uc.mem_map(STACKS, 0x400000)
+uc.mem_map(HEAP, 0x04000000); uc.mem_map(STUBS, 0x100000); uc.mem_map(STACKS, 0x1000000)
 heap_at = HEAP
 
 
@@ -89,7 +91,7 @@ uc.mem_map(base, (room + 0xFFF) & ~0xFFF)
 
 
 class Thread:
-    def __init__(self, fn, a): self.fn, self.a, self.ctx, self.until, self.sp, self.dead = fn, a, None, 0, STACKS + 0x40000 * (len(threads) + 1) - 0x100, False
+    def __init__(self, fn, a): self.fn, self.a, self.ctx, self.until, self.sp, self.dead = fn, a, None, 0, STACKS + 0x400000 + 0x40000 * (len(threads) + 1) - 0x100, False
 
 
 now, threads, current = 1000, [], None
@@ -101,15 +103,39 @@ GATE = "100.64.0.1" if STORY == "feed-far" else "" if STORY == "feed-own" else "
 OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("198.18.34.1", "255.255.0.0") if STORY == "feed-bridge" else ("192.168.43.7", "255.255.255.0")
 SENDER = bytes([192, 168, 55, 6]) if STORY in ("feed-own", "feed-bridge") else bytes([192, 168, 43, 1])
 wall = []                                                # what was asked of the unit's network filter
-called, waits = {}, set()                                # where each socket was told to call; the sockets that do not wait
-STICK = STORY in ("diag-stick", "signals-stick")
+called, waits, ports = {}, set(), {}                                # where each socket was told to call; the sockets that do not wait
+STICK = STORY in ("diag-stick", "signals-stick", "log-upload")
 ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STICK else [])
 REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
 regs, found_at = {0x80000000: ([], []), 0x80000001: ([("Colour", 4, 0xAB)], []), 0x80000002: ([], ["Comm\\Firewall"]), 0x80000003: ([], [])}, [0]
 cs = 0                                                   # the app's listener for the car's signals
 sig_info, sig_more = bytearray(40), bytearray(14)
 pending = []                                             # answers of the car that are due: (slot of the listener, value)
-TEXTS = ("note", "feedNote", "report", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3")
+TEXTS = ("note", "feedNote", "report", "typed0", "typed1", "typed2", "typed3", "sent0", "sent1", "sent2", "sent3", "version", "signalsText", "rawNow", "rawFirst",
+         "carId", "logHost", "logChecked", "logLast", "logFound", "logSteps", "reqUrl", "reqToken", "reqBody")
+# ---- logging to the owner's server (src/log.c): the made-up unit's DNS servers, the server's name and where it is
+LOG = STORY.startswith("log")
+DNS, HOST, AT = ["198.18.48.17", "10.0.0.53"], "logs.example.org", ["203.0.113.7", "203.0.113.8"]
+BARE = STORY == "log-bare"                               # a unit that lacks every call the logging would like to have
+wall2 = []                                               # the filter, for logging: ("open", when), (protocol, port, address), ("closed", when)
+looked, qtnet, stream, reads, randoms = [], [], [], [], []     # names looked up; what Qt's network was told; the registration; files opened for reading; random numbers given
+lookup_takes, lookup_fails, grant, seed = [0], [0], [True], [7]
+stream_listener, stream_due = [0], []
+ENGINE, MANAGER, STREAM = 0x7000F600, 0x7000F640, 0x7000F700
+G_PROTOCOL, G_PORT, G_ADDRESS = (bytes.fromhex(x) for x in ("2bef71393e629a4f8cb16e79b806b9a7", "4d605ac32bd21a4e91b468f674ee674b", "9aae35b2641db849a44c5ff3d9095045"))
+
+
+def ip4(b): return ".".join(str(x) for x in b)
+
+
+def may_call(address, protocol, port):
+    """the made-up unit's filter: everything is turned back, but for what the open session of the app allows"""
+    at = max([i for i, w in enumerate(wall2) if w[0] == "open"], default=-1)
+    return at >= 0 and not any(w[0] == "closed" for w in wall2[at:]) and (protocol, port, address) in wall2[at:]
+
+
+def main_thread(what):
+    assert current is None, "%s is called on a thread of the app's own, not on the screen's" % what
 
 
 def arg(i): return uc.reg_read(R[i]) if i < 4 else u32(uc.reg_read(UC_ARM_REG_SP) + 4 * (i - 4))
@@ -145,7 +171,7 @@ def call_of(n):
         if arg(1) & 0x40000000:
             written.append(f); handles[r] = [f, 0]
             if arg(4) == 2 or f not in files: files[f] = b""
-        elif f in files: handles[r] = [f, 0]
+        elif f in files: handles[r] = [f, 0]; reads.append(f)
         else: r = 0xFFFFFFFF
     elif n == "WriteFile": f = handles[arg(0)][0]; files[f] += bytes(uc.mem_read(arg(1), arg(2))); w32(arg(3), arg(2)); r = 1
     elif n == "ReadFile": h = handles[arg(0)]; d = files[h[0]][h[1]:h[1] + arg(2)]; h[1] += len(d); uc.mem_write(arg(1), d); w32(arg(3), len(d)); r = 1
@@ -159,7 +185,10 @@ def call_of(n):
     elif n in ("SetFilePointer", "FlushFileBuffers", "CloseHandle"): r = 1
     elif n == "CreateThread": threads.append(Thread(arg(2), arg(3))); r = 104
     elif n == "LoadLibraryW": r = 104; order.append(n + " " + wstr(arg(0)))
-    elif n == "GetProcAddressW": name = wstr(arg(1)); r = 0 if STORY == "no-dim" and "QVICIFBuiltInDIM" in name else stub(name)
+    elif n == "GetProcAddressW":
+        name = wstr(arg(1))
+        lacking = STORY == "no-dim" and "QVICIFBuiltInDIM" in name or BARE and (name.startswith(("Fwpm", "CeGenRandom", "GetNetworkParams")) or "StreamCore" in name or "QNetworkProxy" in name or "QSsl" in name)
+        r = 0 if lacking else stub(name)
     elif n == "AddVectoredExceptionHandler": pass
     elif n == "wsprintfW":
         f, k, out, i = wstr(arg(1)), 2, "", 0
@@ -179,9 +208,34 @@ def call_of(n):
     elif n == "socket": net.append((n, arg(0), arg(1))); r = 500 + len(net)
     elif n == "ioctlsocket": assert arg(1) == 0x8004667E; (waits.add if u32(arg(2)) else waits.discard)(arg(0))
     elif n == "connect":
-        a = bytes(uc.mem_read(arg(1), 8)); net.append((n, a)); called[arg(0)] = a[4:]
+        a = bytes(uc.mem_read(arg(1), 8)); net.append((n, a)); called[arg(0)] = a[4:]; ports[arg(0)] = a[2:4]
         r = 0xFFFFFFFF if arg(0) in waits or not sender or a[4:] != SENDER else 0
     elif n == "WSAGetLastError": r = 10061
+    elif n == "select" and arg(2) and ports.get(u32(arg(2) + 4)) == b"\x01\xbb":      # the test call of the logging: one socket, and the filter decides
+        ids = [u32(arg(2) + 4 + 4 * i) for i in range(u32(arg(2)))]
+        assert len(ids) == 1 and ids[0] in waits and arg(1) == 0
+        ok = may_call(ip4(called[ids[0]]), 6, 443)
+        w32(arg(2), *([1, ids[0]] if ok else [0])); w32(arg(3), *([0] if ok else [1, ids[0]])); r = 1
+    elif n == "getsockopt" and ports.get(arg(0)) == b"\x01\xbb": w32(arg(3), 10013)
+    elif n == "GetNetworkParams":
+        assert u32(arg(1)) >= 584
+        a = bytearray(584); more = alloc(40); a[268:272] = struct.pack("<I", more); a[272:272 + len(DNS[0])] = DNS[0].encode()
+        uc.mem_write(more, struct.pack("<I", 0) + DNS[1].encode() + b"\0"); uc.mem_write(arg(0), bytes(a))
+    elif n == "getaddrinfo":
+        assert current is not None, "the name is looked up on the screen's thread"
+        host = cstr(arg(0)); looked.append((host, now, may_call(DNS[0], 17, 53), may_call(DNS[1], 17, 53)))
+        assert u32(arg(2) + 4) == 2 and u32(arg(2) + 8) == 1, "not asked for IPv4 addresses only"
+        found = AT if host == HOST and not lookup_fails[0] else []
+        first = 0
+        for a in reversed(found):
+            sa = alloc(16); uc.mem_write(sa, struct.pack("<HH", 2, 0) + bytes(int(x) for x in a.split(".")))
+            ai = alloc(32); w32(ai, 0, 2, 1, 6, 16, 0, sa, first); first = ai
+        w32(arg(3), first)
+        if lookup_takes[0]: current.until = now + lookup_takes[0]; uc.reg_write(R[0], 0 if found else 11001); uc.emu_stop(); return
+        r = 0 if found else 11001
+    elif n == "freeaddrinfo": pass
+    elif n == "CeGenRandom": b = bytes((seed[0] * 37 + i * 11) & 255 for i in range(arg(0))); randoms.append(b); uc.mem_write(arg(1), b); r = 1
+    elif n == "QueryPerformanceCounter": w32(arg(0), now * 977 + seed[0], 0); r = 1
     elif n == "select" and arg(2):
         ids = [u32(arg(2) + 4 + 4 * i) for i in range(u32(arg(2)))]
         assert len(ids) <= 62 and all(i in waits for i in ids) and arg(1) == 0
@@ -199,6 +253,22 @@ def call_of(n):
     elif n == "getsockopt": assert arg(1) == 0xFFFF and arg(2) == 0x1007; w32(arg(3), 10061)
     elif n == "CeGetCallerTrust": r = 2
     elif n == "OpenProcess": r = 55
+    elif n == "FwpmEngineOpen0" and wstr(u32(arg(3) + 16)) == "Dash Text logging":
+        assert arg(1) == 10 and u32(arg(3) + 24) == 1, "the session is not a dynamic one"
+        assert not wall2 or wall2[-1][0] == "closed", "a second session while the first is open"
+        w32(arg(4), 0x7B00); wall2.append(("open", now))
+    elif n == "FwpmSubLayerAdd0" and arg(0) == 0x7B00: assert u32(arg(1) + 40) & 0xFFFF == 0xFFFF; globals()["sublayer2"] = bytes(uc.mem_read(arg(1), 16))
+    elif n == "FwpmFilterAdd0" and arg(0) == 0x7B00:
+        f = arg(1); c = u32(f + 84)
+        assert wall2 and wall2[-1][0] != "closed", "a rule is added to a session that is closed"
+        assert u32(f + 24) == 8 and u32(f + 88) == 0x1002 and u32(f + 80) == 3, "not a permit with three conditions"
+        assert bytes(uc.mem_read(f + 40, 16)) == bytes.fromhex("d1578dc3a705334c904f7fbceee60e82"), "not the layer of outgoing connections"
+        assert bytes(uc.mem_read(f + 56, 16)) == sublayer2
+        got = {bytes(uc.mem_read(c + 28 * i, 16)): (u32(c + 28 * i + 16), u32(c + 28 * i + 20), u32(c + 28 * i + 24)) for i in range(3)}
+        assert set(got) == {G_PROTOCOL, G_PORT, G_ADDRESS} and all(v[0] == 0 for v in got.values()), "the conditions are not protocol, port and address, each to be equal"
+        assert got[G_PROTOCOL][1] == 1 and got[G_PORT][1] == 2 and got[G_ADDRESS][1] == 3 and got[G_ADDRESS][2] != 0, "a rule without an address"
+        wall2.append((got[G_PROTOCOL][2], got[G_PORT][2], ip4(struct.pack(">I", got[G_ADDRESS][2])))); w32(arg(3), 78, 0)
+    elif n == "FwpmEngineClose0" and arg(0) == 0x7B00: assert wall2[-1][0] != "closed"; wall2.append(("closed", now))
     elif n == "FwpmEngineOpen0": assert arg(1) == 10 and u32(arg(3) + 24) == 1, "the session is not a dynamic one"; w32(arg(4), 0x7A00); wall.append(("open", len(net)))
     elif n == "FwpmSubLayerAdd0": assert arg(0) == 0x7A00 and u32(arg(1) + 40) & 0xFFFF == 0xFFFF
     elif n == "FwpmFilterAdd0":
@@ -270,6 +340,18 @@ def call_of(n):
     elif n.startswith("?GetInfoExtension@QVICIFCarSignal"): assert arg(0) == 0x7000F400; uc.mem_write(arg(1), bytes(sig_more))
     elif n == "?RequestPowerModeStatus@QVICIFCarSignal@@QBAXXZ": car.append(("power mode asked again",))
     elif "QVICIFCarSignal" in n: raise AssertionError("a call to the car's signals that the app has no business with")
+    elif n == "?GetInstance@QVICIFStreamCore@@SAPAV1@XZ": main_thread(n); r = STREAM
+    elif n.startswith("?SetOnEventCallback@QVICIFStreamCore"): main_thread(n); assert arg(0) == STREAM and arg(2) == 100; stream_listener[0] = arg(1); stream.append(("listens",)); r = 0x5501
+    elif n.startswith("?RequestStreamConnection@QVICIFStreamCore"):
+        main_thread(n); assert arg(0) == STREAM and stream_listener[0] and arg(2) == 1 and arg(3) == 0 and u32(arg(4) + 4) == 0
+        p, k = u32(arg(1)), u32(arg(1) + 4); t = bytes(uc.mem_read(p, k + 1)); assert t[-1] == 0 and 0 not in t[:-1], "the count is not that of the text"
+        stream.append(("host", t[:-1].decode(), now)); r = 1
+    elif n.startswith("?RequestStreamControl@QVICIFStreamCore"):
+        main_thread(n); assert arg(0) == STREAM and arg(1) in (0, 1) and stream[-1][0] == ("host" if arg(1) == 0 else "start")
+        stream.append(("stop" if arg(1) else "start", now)); r = 1
+        if arg(1) == 0 and grant[0]: stream_due.append(0)
+    elif n.startswith("?SetOffEventCallback@QVICIFStreamCore"): main_thread(n); assert stream[-1][0] == "stop"; stream.append(("deaf",)); stream_listener[0] = 0; r = 1
+    elif "QVICIFStreamCore" in n: raise AssertionError("a call to the unit's streams that the app has no business with")
     elif n == "?GetInstance@QVICIFHUInfo@@SAPAV1@XZ": r = 0x7000F100
     elif n.startswith("?AddEventCallback@QVICIFHUInfo"): hu = arg(1); r = 1
     # Qt
@@ -289,6 +371,19 @@ def call_of(n):
     elif n.startswith(("?show@", "?hide@")): told.append(n[1:5])
     elif n.startswith("?exec@"): stopped = "exec"; uc.emu_stop()
     elif n.startswith("??0QIVI"): order.append("hmi"); r = arg(0)
+    elif n.startswith("?engine@QQuickView"): r = ENGINE
+    elif n.startswith("?networkAccessManager@QQmlEngine"): main_thread(n); assert arg(0) == ENGINE; r = MANAGER
+    elif n.startswith("??0QNetworkProxy@@QAA@W4ProxyType"): main_thread(n); assert arg(1) == 2 and arg(3) == 0 and wstr(u32(arg(2))) == "", "not: no proxy"; w32(arg(0), 0x9209); r = arg(0)
+    elif n.startswith("?setApplicationProxy@QNetworkProxy"): main_thread(n); assert u32(arg(0)) == 0x9209; qtnet.append(("no proxy for the app", len(looked)))
+    elif n.startswith("?setProxy@QNetworkAccessManager"): main_thread(n); assert arg(0) == MANAGER and u32(arg(1)) == 0x9209; qtnet.append(("no proxy for the screen",))
+    elif n.startswith("?supportsSsl@QSslSocket"): main_thread(n); r = 0x4401
+    elif n == "??0QByteArray@@QAA@PBDH@Z": w32(arg(0), arg(1), arg(2)); r = arg(0)
+    elif n.startswith("?fromData@QSslCertificate"):
+        main_thread(n); assert arg(2) == 0, "not as PEM"
+        pem = bytes(uc.mem_read(u32(arg(1)), u32(arg(1) + 4))); d = alloc(16); w32(d, 1, 0, 0, pem.count(b"-----BEGIN CERTIFICATE-----")); w32(arg(0), d); r = arg(0)
+        assert pem == open(os.path.join(HERE, "build", "pkg", "cacert.pem"), "rb").read(), "not the list of the package"
+    elif n.startswith("?addDefaultCaCertificates@QSslSocket@@SAX"): main_thread(n); qtnet.append(("authorities", u32(u32(arg(0)) + 12)))
+    elif "QSsl" in n or "QNetwork" in n: raise AssertionError("a call to Qt's network that is not one of the few: %s" % n)
     elif n.startswith("?getWidgetAttribute"): w32(arg(1), *layout); r = arg(1)
     elif n.startswith("?registerAppDescriptions"): tile = wstr(u32(arg(1))), wstr(u32(arg(3)))
     elif n.startswith("?requestGetStartUp"): w32(arg(1), 0, 0, 0, 0); r = arg(1)
@@ -346,6 +441,7 @@ def advance(ms, step=25):
     while now < end:
         now += step
         while pending: slot, v = pending.pop(0); call(u32(u32(listener) + 4 * slot), listener, v)      # the car's answer, on a thread of its own
+        while stream_due: v = stream_due.pop(0); call(u32(u32(stream_listener[0]) + 4 * 2), stream_listener[0], v, 0, 0)
         for t in threads:
             if not t.dead and t.until <= now: run(t)
         for i, t in list(timers.items()):
@@ -365,6 +461,7 @@ def boot():
             n = cstr(base + u32(ilt + 4 * k) + 2); w32(iat + 4 * k, alloc(32) if n.startswith("?staticMetaObject") else stub(n)); k += 1
         o += 20
     for x in (threads, log, props, links, timers, told, order): x.clear()
+    files[APP + "cacert.pem"] = open(os.path.join(HERE, "build", "pkg", "cacert.pem"), "rb").read()
     call(base + entry, 0x1000, 0, text('0x00000004 0x000000a7 "" "" 0:3:1:0:0x0a:2'), 5)
 
 
@@ -495,7 +592,7 @@ elif STORY in ("diag", "diag-stick"):
                                                              "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "exception for outgoing TCP to port 8765: not asked for", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 1.6.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 2.0.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
@@ -511,18 +608,177 @@ elif STORY in ("signals", "signals-stick"):
     name = "\\UH10\\dash-text-signals.txt" if STICK else DATA + "signals.txt"
     check("before Signals is tapped the car's signals are left alone", not car)
     sig_info[0:4] = _s.pack("<i", 1); sig_info[4] = 9; sig_info[24:40] = _s.pack("<4i", 74, 52, 123, 480); sig_more[0] = 1
-    tap(8); advance(1200); rep = props.get("report", ""); got = files.get(name, b"").decode()
+    tap(8); advance(1200); rep = props.get("signalsText", ""); got = files.get(name, b"").decode()
     if "-v" in sys.argv: print(rep); print(got)
     check("it listens, after opening, and asks for nothing else: %s" % car, car == [("signals opened",), ("signals listened to",), ("power mode asked again",)])
     check("the screen shows the numbers as they are", all(x in rep for x in ("Listening: yes", "night mode 1, illumination 9", "average consumption 74, current 123, average speed 52, range 480", "doors: 1 0 0 0, tailgate 0")))
+    check("the raw values are there for the pages, as they are now and as they were at the start", props["rawNow"].startswith("0100000009") and props["rawNow"][80:84] == "0100" and props["rawFirst"] == props["rawNow"] and len(props["rawNow"]) == 108)
     check("the first lines are in the file", "0 listens 1" in got and " info 0100000009" in got and " more 0100" in got and ("on the stick" not in rep) and (("dash-text-signals.txt" in rep) == STICK) and (("no USB stick" in rep) != STICK))
     n = got.count("\n"); advance(2000); check("nothing new, nothing written", files[name].decode().count("\n") == n)
     sig_more[4] = 2; call(u32(u32(cs) + 4 * 1), cs, 0, 0); call(u32(u32(cs) + 4 * 3), cs, 0xAA07, 0); advance(600)
-    got = files[name].decode(); rep = props.get("report", "")
-    check("a door and the power mode: on the screen and in the file", "tailgate 2" in rep and "power mode: 7 (told 1 times)" in rep and " more 0100000002" in got and " call 3 count 1 args 0000aa07" in got and " call 1 count 1" in got)
-    tap(9); advance(600); rep = props.get("report", "")
-    check("Stop: no longer listening, and the screen says where it is", car[-1] == ("signals left",) and "== Stopped." in rep and ("Saved as dash-text-signals.txt" in rep) == STICK and " stopped, no longer listening: 1" in files[name].decode())
+    got = files[name].decode(); rep = props.get("signalsText", "")
+    check("a door and the power mode: on the screen and in the file", props["rawNow"][88:90] == "02" and props["rawFirst"][88:90] == "00" and "tailgate 2" in rep and "power mode: 7 (told 1 times)" in rep and " more 0100000002" in got and " call 3 count 1 args 0000aa07" in got and " call 1 count 1" in got)
+    tap(9); advance(600); rep = props.get("signalsText", "")
+    check("Stop: no longer listening, and the screen says where it is", car[-1] == ("signals left",) and "== Stopped." in rep and ("Saved as dash-text-signals.txt" in rep) == STICK and " stopped, no longer listening: 1" in files[name].decode() and props["rawNow"] == "")
+    check("the recording is in the app's own folder as well, for sending", files[DATA + "signals.txt"] == files[name] and not wall2 and not looked)
     n = len(files[name]); sig_more[0] = 3; advance(1500); check("after Stop nothing more is read or written", len(files[name]) == n and len(car) == 4)
+
+elif LOG:
+    HELLO = '{"ok":true,"service":"ihu-log","api":1,"time":"2026-12-30T10:00:00.000Z","maxBytes":%d,"needsToken":%s,"database":true}'
+    press = lambda what, t="": emit("net(int,QString)", what, t)
+    asked_for = lambda: props.get("reqId", 0)
+    quiet = lambda: not net and not wall2 and not looked and not qtnet and not stream and "reqId" not in props
+    rules = lambda: [w for w in wall2 if w[0] not in ("open", "closed")]
+    WANT = [("open",), (17, 53, DNS[0]), (17, 53, DNS[1]), (6, 443, AT[0]), (6, 443, AT[1])]
+
+    def answer(status, body=""): emit("netDone(int,int,QString)", props["reqId"], status, body)
+
+    def check_and_save(needs="false", most=4194304):
+        press(1, "https://" + HOST); advance(1500); answer(200, HELLO % (most, needs)); advance(600); press(2); advance(400)
+
+    def last_session():
+        at = max(i for i, w in enumerate(wall2) if w[0] == "open")
+        return [w[:1] if w[0] in ("open", "closed") else w for w in wall2[at:]], wall2[at][1], ([w[1] for w in wall2[at:] if w[0] == "closed"] or [None])[0]
+
+    cfg = DATA + "log-server.bin"
+    if STORY == "log-start":
+        idf = files.get(DATA + "car-id.txt", b"").decode()
+        check("at the start nothing of the network is touched: no lookup, no filter, no socket, no request", quiet() and len(threads) == 2)
+        check("the car has a logging id of random numbers, kept in the app's folder: %s" % idf, re.fullmatch("car-[0-9a-f]{24}", idf) is not None and idf == "car-" + randoms[0].hex() and props["carId"] == idf and len(randoms) == 1)
+        check("and nothing of the car went into it: the car was not asked a thing", not car and not listener and not cs)
+        tap(6); advance(1500); tap(8); advance(800); tap(9); advance(800); tap(4); advance(1500); tap(5); advance(800)
+        check("a report, a recording, the feed: still nothing for logging", not wall2 and not looked and not qtnet and not stream and "reqId" not in props)
+        check("the report says that no address is saved", "log server: no address is saved, nothing is sent" in props["report"])
+        press(7); press(8); press(5); press(2); advance(3000)
+        check("without a saved address, Send now, Send reports and Save do nothing", not wall2 and not looked and cfg not in files and props["logHost"] == "" and props["logSend"] == 0)
+        seed[0] = 99; boot(); advance(1500)
+        check("the id is the same at the next start, and no new one is made", props["carId"] == idf and len(randoms) == 1)
+        del files[DATA + "car-id.txt"]; boot(); advance(1500)
+        check("another unit, with the same car values but other random numbers, has another id: %s" % props["carId"], props["carId"] != idf and props["carId"] == "car-" + randoms[1].hex())
+        files[DATA + "car-id.txt"] = b"car-VIN1234567890ABCDEFGHIJK"; boot(); advance(1500)
+        check("a file that is not an id of ours is not used", props["carId"] == "car-" + randoms[2].hex())
+    elif STORY == "log-refuse":
+        for t in ("http://" + HOST, "HTTP://" + HOST + "/", HOST, "ftp://" + HOST, "https://192.168.1.5", "https://10.1.2.3/", "https://198.18.48.17", "https://127.0.0.1", "https://" + HOST + ":8443",
+                  "https://" + HOST + "/some/path", "https://" + HOST + "?x=1", "https://user@" + HOST, "https://localhost", "https://", "https://300.1.1.1", ""):
+            press(1, t); advance(700)
+            check("refused with no network call at all: %r: %s" % (t, props["logSteps"].strip()), quiet() and len(threads) == 2 and props["logSteps"].startswith("Refused:") and "Nothing was sent" in props["logSteps"])
+        check("http:// is told apart", (press(1, "http://" + HOST), advance(300), "starts with http://" in props["logSteps"])[2])
+        press(2); advance(500); check("and nothing can be saved", cfg not in files and props["logHost"] == "" and props["logFound"] == "")
+        call(u32(u32(hu) + 8), hu, 3, 1); advance(400)
+        press(1, "https://" + HOST); press(4, "token"); advance(2000); check("while the car drives no address and no token is taken", quiet() and props["drives"] == 1)
+    elif STORY == "log-check":
+        press(1, "  https://Logs.Example.ORG/ "); advance(1200)
+        got, opened, closed = last_session()
+        check("the filter is asked for a dynamic session with exactly these rules: %s" % got[1:], got == WANT and closed is None)
+        check("UDP to port 53 of the unit's own DNS servers and nowhere else", [w for w in rules() if w[0] == 17] == [(17, 53, d) for d in DNS])
+        check("TCP to port 443 of the addresses the name led to and nowhere else", [w for w in rules() if w[0] == 6] == [(6, 443, a) for a in AT])
+        check("the name was looked up once, in small letters, when the way to the DNS servers was open: %s" % looked, len(looked) == 1 and looked[0][0] == HOST and looked[0][2] and looked[0][3])
+        check("one test call, to port 443 of the first address, after its rule: %s" % [c for c in net if c[0] == "connect"], [c for c in net if c[0] == "connect"] == [("connect", bytes([2, 0, 1, 0xBB, 203, 0, 113, 7]))] and "port 443 connected" in props["logSteps"])
+        check("Qt: no proxy, and the package's list of authorities, before the request: %s" % qtnet, qtnet == [("no proxy for the app", 1), ("no proxy for the screen",), ("authorities", 137)] or (len(qtnet) == 3 and qtnet[2][0] == "authorities" and qtnet[2][1] > 100))
+        check("the host is registered with the unit as https://name:443/, on the screen's thread: %s" % stream, [x[:2] if x[0] == "host" else x[:1] for x in stream] == [("listens",), ("host", "https://%s:443/" % HOST), ("start",)])
+        check("then the screen is to ask the server who it is: %s" % props.get("reqUrl"), asked_for() == 1 and props["reqUrl"] == "https://%s/api/v1/hello" % HOST and props["reqPost"] == 0 and props["reqBody"] == "" and props["reqToken"] == "" and props["logBusy"] == 1)
+        press(2); advance(300); check("Save does nothing before the server has answered", cfg not in files and props["logHost"] == "")
+        answer(200, HELLO % (4194304, "false")); advance(500)
+        got, opened, closed = last_session()
+        check("after the answer the session is closed, %d ms after it was opened, and the registration given back: %s" % (closed - opened, stream[3:]), got[-1] == ("closed",) and closed - opened < 3000 and [x[0] for x in stream[3:]] == ["stop", "deaf"] and props["logBusy"] == 0)
+        check("the page says each step: %s" % props["logSteps"].count("\n"), all(x in props["logSteps"] for x in ("Filter: outgoing UDP to port 53 of the unit's DNS server 198.18.48.17 only: in force", "Lookup: logs.example.org is at 203.0.113.7.", "Filter: outgoing TCP to port 443 of 203.0.113.8 only: in force",
+              "Test call: TCP to 203.0.113.7 port 443 connected", "Proxy: switched off", "Certificates: 137 current authorities", "Registration with the unit: granted", "Answer: HTTP 200", "It is a log server (ihu-log, api 1). It takes up to 4096 kB", "Filter: the exception is closed again, as the request is over")))
+        check("and the log has them too", in_log("[log] Lookup: logs.example.org is at 203.0.113.7.") and in_log("[log] Filter: the exception is closed again"))
+        check("not saved yet: Save is offered for the name that answered", cfg not in files and props["logFound"] == HOST and props["logHost"] == "")
+        press(2); advance(400)
+        check("Save: the address is in the app's folder, with the time it was checked: %s" % props["logChecked"], cfg in files and props["logHost"] == HOST and props["logChecked"] == "29.12.2026 14:05" and props["logFound"] == "" and props["logSend"] == 0)
+        n = len(wall2), len(looked), len(net)
+        boot(); advance(2000)
+        check("at the next start it is still there, and the network is left alone", props["logHost"] == HOST and (len(wall2), len(looked), len(net)) == n and "reqId" not in props)
+        tap(6); advance(1500); check("the report names the server and no more of the address", "log server: an address is saved (%s), \"Send reports\" is off; last: nothing sent yet" % HOST in props["report"] and "https://" not in props["report"])
+        grant[0] = False; press(1, "https://%s:443" % HOST); advance(1500)
+        check("no answer to the registration: after two seconds the request is made all the same", "reqId" not in props); advance(1500)
+        check("so it is: %s" % props["logSteps"].splitlines()[-2:], props.get("reqId") == 1 and "Registration with the unit: no answer in 2 seconds" in props["logSteps"])
+        press(3); advance(300); press(10); answer(200, HELLO % (4194304, "false")); advance(500); found = props["logFound"]; press(2); advance(300)
+        check("an address that was typed at after the Check is not saved by it", found == "" and cfg not in files and "typed at since" in props["logSteps"])
+        press(1, "https://" + HOST); advance(3500); answer(200, HELLO % (4194304, "false")); advance(500); press(2); advance(300); check("checked once more, it is", cfg in files)
+        press(3); advance(400)
+        check("Forget: the file is gone, and so is the address", cfg not in files and props["logHost"] == "" and props["logChecked"] == "")
+        check("every session was closed, and no rule was ever asked for but those five kinds", wall2[-1][0] == "closed" and len([w for w in wall2 if w[0] == "open"]) == len([w for w in wall2 if w[0] == "closed"]) == 3 and set(rules()) == set(WANT[1:]))
+    elif STORY == "log-bad":
+        for status, body, why in ((200, '{"ok":true,"service":"other","api":1}', "another service"), (200, '{"ok":true,"service":"ihu-log","api":2}', "another version"), (200, '{"ok":false,"service":"ihu-log","api":1}', "not ok"),
+                                  (200, "<html>hello</html>", "a web page"), (404, '{"ok":false,"error":"not found"}', "404"), (0, "", "no answer, as when the certificate is not taken"), (-1, "", "the screen gave up")):
+            press(1, "https://" + HOST); advance(1500); n = asked_for(); answer(status, body); advance(500)
+            got, opened, closed = last_session()
+            check("%s: not to be saved, and the session is closed after the failure" % why, props["logFound"] == "" and got == WANT + [("closed",)] and closed - opened < 3000 and stream[-1] == ("deaf",) and props["logBusy"] == 0)
+            press(2); advance(300); check("  Save does nothing", cfg not in files and props["logHost"] == "")
+        check("the page says what it was", "Answer: none within 20 seconds" in props["logSteps"])
+        k = len(wall2); lookup_fails[0] = 1; press(1, "https://" + HOST); advance(1500)
+        got, opened, closed = last_session()
+        check("a name that is not found: no rule for port 443, no request, and the session is closed: %s" % got, got == WANT[:3] + [("closed",)] and asked_for() == n and "was not found (Windows error 11001)" in props["logSteps"] and props["logBusy"] == 0)
+        lookup_fails[0] = 0; AT[:] = ["192.168.55.6", "198.18.34.1"]; press(1, "https://" + HOST); advance(1500)
+        got, opened, closed = last_session()
+        check("a name that leads into the car or a private network is not followed: %s" % got, got == WANT[:3] + [("closed",)] and asked_for() == n and "is left out" in props["logSteps"])
+        check("no call was ever made to such an address", not [c for c in net if c[0] == "connect" and c[1][2:4] == b"\x01\xbb" and c[1][4:] != bytes([203, 0, 113, 7])] and not [c for c in net if c[0] == "connect" and c[1][2:4] not in (b"\x01\xbb", b"\x22\x3d")])
+    elif STORY == "log-timeout":
+        press(1, "https://" + HOST); advance(1500); n = asked_for()
+        advance(27000); got, opened, closed = last_session(); check("no answer: after 28 seconds the session is still open", closed is None and n == 1)
+        advance(3000); got, opened, closed = last_session()
+        check("after 30 seconds it is closed, answer or none: %s ms" % (closed and closed - opened), got == WANT + [("closed",)] and 30000 <= closed - opened <= 30200)
+        check("the page says so, and the registration is given back", "Filter: the exception is closed again, as 30 seconds are over" in props["logSteps"] and "No answer within 30 seconds" in props["logSteps"] and stream[-1] == ("deaf",) and props["logBusy"] == 0)
+        answer(200, HELLO % (4194304, "false")); advance(500); press(2); advance(300)
+        check("an answer that comes after that counts for nothing", props["logFound"] == "" and cfg not in files)
+        lookup_takes[0] = 45000; press(1, "https://" + HOST); advance(29000)
+        got, opened, closed = last_session(); check("a lookup that hangs: the session is open for 30 seconds and no longer", closed is None)
+        advance(2000); got, opened, closed = last_session(); check("  closed while it still hangs: %s" % got, got == WANT[:3] + [("closed",)] and 30000 <= closed - opened <= 30200)
+        advance(20000); got, opened, closed = last_session()
+        check("  and when the lookup ends at last, no rule is added and no request made", got == WANT[:3] + [("closed",)] and asked_for() == 1 and props["logBusy"] == 0 and not [w for w in wall2 if w[0] == "closed"][2:])
+        lookup_takes[0] = 0; press(1, "https://" + HOST); advance(1500); answer(200, HELLO % (4194304, "false")); advance(500)
+        check("after all that a Check works as before", props["logFound"] == HOST and last_session()[0] == WANT + [("closed",)])
+    elif STORY == "log-upload":
+        check_and_save(needs="true")
+        check("the server wants a token: the page knows", props["logHost"] == HOST and props["logNeeds"] == 1 and props["logToken"] == 0 and "This server wants a token" in props["logSteps"])
+        press(4, "s3cret-Token"); advance(300); check("the token is kept in the app's folder", props["logToken"] == 1 and b"s\0003\0c\0r\0e\0t\0-\0T\0o\0k\0e\0n" in files[cfg])
+        press(7); advance(1500); check("Send now without a report: nothing is sent, and the page says why", asked_for() == 1 and "no Diagnose report yet" in props["logSteps"] and "nothing to send yet" in props["logLast"] and len(looked) == 1)
+        tap(6); advance(1500); tap(7); advance(1500)
+        check("the registry is on the stick (and holds what must not be sent)", b"HKEY_LOCAL_MACHINE" in files["\\UH10\\dash-text-registry.txt"])
+        check("Send reports is off: a report that is made is not sent", asked_for() == 1 and len(looked) == 1)
+        reads.clear(); k = len(wall2); press(7); advance(1500)
+        got, opened, closed = last_session(); body = props["reqBody"]; j = json.loads(body)
+        if "-v" in sys.argv: print(body)
+        check("Send now: the same narrow session as for a Check: %s" % got, got == WANT and len(wall2) == k + 5)
+        check("the report goes to /api/v1/reports as a POST, with the token: %s %s %s %r" % (asked_for(), props["reqPost"], props["reqUrl"], props["reqToken"]), asked_for() == 3 and props["reqPost"] == 1 and props["reqUrl"] == "https://%s/api/v1/reports" % HOST and props["reqToken"] == "s3cret-Token")
+        check("the envelope: carId, type, app, createdAt, seq, data: %s" % sorted(j), sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["carId"] == props["carId"] and j["type"] == "diag" and j["app"] == {"name": "Dash Text", "version": "2.0.0"}
+              and j["createdAt"] == "2026-12-29T14:05:09" and j["seq"] == 1 and sorted(j["data"]) == ["text"])
+        check("the text is the Diagnose report as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "diag.txt"] and j["data"]["text"].startswith("Dash Text 2.0.0, report of"))
+        check("only these files were read for it: %s" % sorted(set(x.split("\\")[-1] for x in reads)), set(reads) <= {DATA + "diag.txt", DATA + "log-seq.bin", APP + "cacert.pem"} and DATA + "diag.txt" in reads)
+        check("nothing of the registry is in it", "HKEY_CURRENT_USER" not in body and "dword" not in body and "Colour" not in body and not [x for x in reads if "registry" in x])
+        answer(201, '{"ok":true,"id":"6771"}'); advance(500)
+        check("taken: the page says so, with the time, and the session is closed: %s" % props["logLast"], props["logLast"] == "29.12.2026 14:05  Diagnose report: sent" and last_session()[0][-1] == ("closed",) and props["logBusy"] == 0)
+        press(7); advance(1500); j = json.loads(props["reqBody"]); answer(401, '{"ok":false,"error":"this server wants a token from the car"}'); advance(500)
+        check("the next one has the next number; a refusal is said: %s" % props["logLast"], j["seq"] == 2 and "wants a token" in props["logLast"] and struct.unpack("<I", files[DATA + "log-seq.bin"])[0] == 2)
+        n = asked_for(); advance(120000); check("nothing is sent again by itself", asked_for() == n and wall2[-1][0] == "closed")
+        press(5); advance(300); tap(6); advance(2500); j = json.loads(props["reqBody"])
+        check("Send reports on: a report is sent once when it is made", props["logSend"] == 1 and asked_for() == n + 1 and j["type"] == "diag" and j["seq"] == 3 and 'last: 29.12.2026 14:05  Diagnose report: refused' in j["data"]["text"])
+        answer(200, '{"ok":true,"id":"6771","repeated":true}'); advance(500); check("  %s" % props["logLast"], "had it already" in props["logLast"])
+        n = asked_for(); advance(90000); check("  and not a second time", asked_for() == n)
+        reads.clear(); tap(8); advance(1200); sig_more[4] = 2; call(u32(u32(cs) + 4 * 1), cs, 0, 0); advance(600); press(8); advance(1000)
+        check("while the car is listened to nothing of it is sent: %s" % props["logSteps"].strip(), asked_for() == n and "stop the recording" in props["logSteps"])
+        tap(9); advance(2500); j = json.loads(props["reqBody"])
+        check("a recording that ends is sent once, as type signals", asked_for() == n + 1 and j["type"] == "signals" and j["data"]["text"].encode() == files[DATA + "signals.txt"] and " more 0000000002" in j["data"]["text"])
+        check("for that the app read its own folder's copy, not the stick: %s" % sorted(set(reads)), not [x for x in reads if not x.startswith(DATA) and x != APP + "cacert.pem"])
+        answer(201, '{"ok":true,"id":"1"}'); advance(500)
+        press(6); advance(300); tap(6); advance(2500); check("Send reports off again: nothing more goes by itself", props["logSend"] == 0 and asked_for() == n + 1)
+        check_and_save(most=2048); press(4, "t"); advance(200)
+        files[DATA + "diag.txt"] = ("caf\u00e9 \"quoted\" \\ tab\t" + "".join("line %d of a long report\r\n" % i for i in range(400)) + "the end").encode()
+        press(7); advance(1500); body = props["reqBody"]; j = json.loads(body); t = j["data"]["text"]
+        check("a report too long for the server is cut, and says so: %d bytes for 2048" % len(body.encode()), len(body.encode()) <= 2048 and j["data"].get("cut") is True and "[... cut here by Dash Text:" in t
+              and t.startswith("caf\u00e9 \"quoted\" \\ tab\tline 0 of") and t.endswith("line 399 of a long report\r\nthe end") and len(t) > 1200)
+        answer(413); advance(500); check("  %s" % props["logLast"], "too large" in props["logLast"])
+        check("in all of it: no rule but for the DNS servers and the server's addresses, every session closed", set(rules()) == set(WANT[1:]) and wall2[-1][0] == "closed" and len([w for w in wall2 if w[0] == "open"]) == len([w for w in wall2 if w[0] == "closed"]))
+        check("and the only calls to port 443 were the test calls to the server (the others are the Diagnose report's, to port 8765)", not [c for c in net if c[0] == "connect" and c[1][2:4] == b"\x01\xbb" and c[1][4:] != bytes([203, 0, 113, 7])] and not [c for c in net if c[0] == "connect" and c[1][2:4] not in (b"\x01\xbb", b"\x22\x3d")])
+    elif STORY == "log-bare":
+        idf = props["carId"]
+        check("no random numbers from Windows: an id is made from the clocks all the same: %s" % idf, re.fullmatch("car-[0-9a-f]{24}", idf) is not None and not randoms and len(set(idf[4:])) > 4 and not car)
+        press(1, "https://" + HOST); advance(1500)
+        check("a unit without the filter's calls, the registration or Qt's certificates: said, and the request is made without them", not wall2 and not stream and not qtnet and asked_for() == 1 and all(x in props["logSteps"] for x in (
+              "Filter: this unit has no way to ask for an exception", "Lookup: logs.example.org is at 203.0.113.7", "turned back, Windows error 10013", "Proxy: this unit's Qt has no call", "Certificates: this unit's Qt has no call", "Registration with the unit: this unit has no such call")))
+        answer(0); advance(500); check("and it ends as any failure does", props["logBusy"] == 0 and props["logFound"] == "")
 
 other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STICK and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt", "\\UH10\\dash-text-signals.txt"))]
 check("written to: its own folder only %s" % (other[:3] or ""), not other)

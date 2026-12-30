@@ -1,7 +1,7 @@
 /* feed.c - lines for the driver display from a phone or a laptop, with nothing to tap in the car.
  *
  * The app looks for a sender at port 8765 in two places: the car's gateway (the phone or laptop whose hotspot the car is on),
- * and the devices on the car's own Wi-Fi (a small network the unit is on, or 192.168.55.2-14 behind the car's Wi-Fi box). It connects OUT to the firstI
+ * and the devices on the car's own Wi-Fi (a small network the unit is on, or 192.168.55.2-14 behind the car's Wi-Fi box). It connects OUT to the first
  * that answers and reads text: one line of text per line on the display, as
  *     1:Hello
  *     3:Coffee in {time}
@@ -135,18 +135,7 @@ static void take(const char *s, int n)
  * written to the disk or the registry. It has to clear the unit's own block (flag 8), or that block still wins.
  * That such an exception is what lets an app out is known from the Homebrew store's notes on the unit; the layouts are those
  * of Windows' fwpmtypes.h for 32 bits. ---- */
-typedef struct { u32 a; unsigned short b, c; u8 d[8]; } guid;
-typedef struct { u32 type; union { u32 number; const void *pointer; } v; } fw_value;      /* 1: 8 bits, 2: 16 bits, 4: points at 64 bits */
-typedef struct { guid field; u32 match; fw_value value; } fw_condition;
-typedef struct { guid key; const wchar_t *name, *text; u32 flags, wait, process; const void *sid; const wchar_t *user; int kernel; } fw_session;
-typedef struct { guid key; const wchar_t *name, *text; u32 flags; const void *provider; u32 blob[2]; unsigned short weight, pad; } fw_sublayer;
-typedef struct {
-  guid key; const wchar_t *name, *text; u32 flags; const void *provider; u32 blob[2];
-  guid layer, sublayer; fw_value weight; u32 conditions; const fw_condition *condition; u32 action; guid callout;
-  u32 pad; u32 context[4]; void *reserved; u32 pad2; u32 id[2]; fw_value effective;
-} fw_filter;
-_Static_assert(sizeof(fw_condition) == 28 && sizeof(fw_session) == 48 && sizeof(fw_sublayer) == 44 && sizeof(fw_filter) == 152, "fwpmtypes.h");
-_Static_assert(__builtin_offsetof(fw_filter, weight) == 72 && __builtin_offsetof(fw_filter, action) == 88 && __builtin_offsetof(fw_filter, id) == 136, "fwpmtypes.h");
+#include "fw.h"
 
 static void permit(int on)
 {
