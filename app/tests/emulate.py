@@ -592,7 +592,7 @@ elif STORY in ("diag", "diag-stick"):
                                                              "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "exception for outgoing TCP to port 8765: not asked for", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 2.0.0, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 2.0.1, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
@@ -743,9 +743,9 @@ elif LOG:
         if "-v" in sys.argv: print(body)
         check("Send now: the same narrow session as for a Check: %s" % got, got == WANT and len(wall2) == k + 5)
         check("the report goes to /api/v1/reports as a POST, with the token: %s %s %s %r" % (asked_for(), props["reqPost"], props["reqUrl"], props["reqToken"]), asked_for() == 3 and props["reqPost"] == 1 and props["reqUrl"] == "https://%s/api/v1/reports" % HOST and props["reqToken"] == "s3cret-Token")
-        check("the envelope: carId, type, app, createdAt, seq, data: %s" % sorted(j), sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["carId"] == props["carId"] and j["type"] == "diag" and j["app"] == {"name": "Dash Text", "version": "2.0.0"}
+        check("the envelope: carId, type, app, createdAt, seq, data: %s" % sorted(j), sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["carId"] == props["carId"] and j["type"] == "diag" and j["app"] == {"name": "Dash Text", "version": "2.0.1"}
               and j["createdAt"] == "2026-12-29T14:05:09" and j["seq"] == 1 and sorted(j["data"]) == ["text"])
-        check("the text is the Diagnose report as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "diag.txt"] and j["data"]["text"].startswith("Dash Text 2.0.0, report of"))
+        check("the text is the Diagnose report as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "diag.txt"] and j["data"]["text"].startswith("Dash Text 2.0.1, report of"))
         check("only these files were read for it: %s" % sorted(set(x.split("\\")[-1] for x in reads)), set(reads) <= {DATA + "diag.txt", DATA + "log-seq.bin", APP + "cacert.pem"} and DATA + "diag.txt" in reads)
         check("nothing of the registry is in it", "HKEY_CURRENT_USER" not in body and "dword" not in body and "Colour" not in body and not [x for x in reads if "registry" in x])
         answer(201, '{"ok":true,"id":"6771"}'); advance(500)
