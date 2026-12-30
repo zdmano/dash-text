@@ -18,7 +18,7 @@ import toolchain  # noqa: E402
 
 SDK, OUT, SRC = (os.path.normpath(os.path.join(HERE, *p)) for p in (("..", "sdk"), ("build",), ("src",)))
 CONF = manifest.read_conf(os.path.join(HERE, "app.conf"))
-SUMMARY = "Your own four lines of text on the driver display, typed in the car or fed live over the car's Wi-Fi. With a diagnostics report, the car's raw signals, and reports to your own log server."
+SUMMARY = "Your own four lines of text on the driver display, typed in the car or fed live over Wi-Fi. With diagnostics, the car's raw signals and stored values, and reports to your own log server."
 
 
 def program():
@@ -30,7 +30,7 @@ def program():
     tc.cxx_imports("qt", os.path.join(SRC, "qt.imports"))
     flags = ["-ffile-prefix-map=%s=." % HERE, "-Wall", '-DAPP_NAME=L"%s"' % CONF["ApplicationName"], '-DAPP_VERSION=L"%s"' % CONF["VersionName"]]
     objs = []
-    for f in ("main.cpp", "shell.cpp", "dim.c", "feed.c", "diag.c", "log.c"):
+    for f in ("main.cpp", "shell.cpp", "dim.c", "feed.c", "diag.c", "get.c", "log.c"):
         objs.append(os.path.join(out, os.path.splitext(f)[0] + ".o"))
         cc = tc.cxx + tc.cflags + tc.cxxflags if f.endswith(".cpp") else tc.cc + tc.cflags
         subprocess.check_call(cc + flags + ["-c", "-o", objs[-1], os.path.join(SRC, f)])

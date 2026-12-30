@@ -87,6 +87,29 @@ It holds no name, phone book, destination or password, but it does hold the car'
 **Registry to USB** on that screen writes the unit's whole Windows registry to `dash-text-registry.txt` on the stick, reading only.
 **That file holds what the unit remembers, which may include Wi-Fi passwords and paired phones. Keep it to yourself.**
 
+### Getters: what the unit's library hands an app (from 2.1.0, untested in a car)
+
+**Getters** on that screen reads, once, every value the unit's own library gives a Qt app for the asking, and writes a line
+for each to `getters.txt` in the app's folder and, with a stick in, to `dash-text-getters.txt` on it: class and name, the size,
+the raw bytes as hex, or the number. It is 71 getters in about 105 calls: the car's configuration (19 blocks), the personal
+settings (17 blocks, the kept choices for the camera's picture among them), the two blocks of the Car page, the unit's clock
+and languages, the units and formats with their texts, the unit's software version, the kept air quality values. What the
+bytes mean is still to be worked out: that is what the file is for. The screen shows how many were read and left out, never a value.
+
+**The file holds the car's identification number, the names of the driver profiles and, if the unit has any for the app,
+stored routes. Send it to your own server only, and look at it before you pass it on.** These go into that file and nowhere
+else: not onto the screen, not into the log, not into the Diagnose report.
+
+It only reads, and it runs on a thread of its own. Each getter is in the list because the library's code for it was read and
+shows no message sent, no setting and no file written. Never called, and not even looked up: the 15 that send a message to
+the unit or the car, the one that deletes a stored route, and the one that makes the car's configuration ready for apps,
+because it writes to the unit's shared memory. So the configuration blocks, the unit's software version and the
+identification number may well come back as zeros or empty; the file says so where it happens.
+
+None of this has run in a car. A getter may end the app on a real unit. Before each call the app notes its name in a small
+file and removes the note after; a note still there at the next run names a getter that ended the app, and that one is
+left out from then on (the list is `getters.skip` in the app's folder; the file and the screen name what was left out).
+
 ## Car: what the car tells an app (from 1.6.0, not yet confirmed in a car)
 
 **Start recording** on the **Car** page listens to what the car tells Qt apps through the unit's own
@@ -110,28 +133,37 @@ beside them, not as kilometres or litres.
 
 ## Logging: reports to your own server (from 2.0.0, untested in a car)
 
-The **Logging** page can send two things to a server you run yourself (an `ihu-log` server: it answers
+The **Logging** page can send three things to a server you run yourself (an `ihu-log` server: it answers
 `GET /api/v1/hello` with `{ "ok": true, "service": "ihu-log", "api": 1 }` and takes `POST /api/v1/reports`):
 
 1. Type the server's address, `https://logs.example.org`. Only `https://` at port 443 is taken; `http://`, another port,
    a path, and addresses inside private networks are refused on the spot, with nothing sent.
 2. **Check** asks the server for its hello. Only after the right answer can the address be **Saved**. It then reads
    "Checked" with the time, and **Forget** removes it. If the server wants a token, the page says so and has a field for it.
-3. **Send the report now** sends the last Diagnose report, **Send the recording now** the last recording of the Car page.
-   With **Send reports** on, each new report and each finished recording is sent once, by itself. Nothing else is ever sent
-   by itself, and a failed sending is not tried again: tap to send it again.
+3. **Send now** has three buttons: **The report** sends the last Diagnose report, **The recording** the last recording of
+   the Car page, **The getters** the last Getters report. With **Send reports** on, each new report, each finished recording
+   and each Getters report is sent once, by itself. Nothing else is ever sent by itself, and a failed sending is not tried
+   again: tap to send it again.
+4. When the server has taken a report, its file is deleted from the app's folder (from 2.1.0), so that a second tap does
+   not store it twice: the page then says that the last one was sent already. A file stays when the sending failed, when a
+   newer report was made while the old one was on its way, and when it was too long and went cut. The copy on a USB stick
+   is never touched.
 
 The page shows every step in plain words (the lookup, the filter's exception, the registration, the server's answer) and
 the last result with its time. The log has the same lines. Nothing touches the network before **Check** is tapped.
 
 ### What is sent, and what never is
 
-- Sent: the text of the Diagnose report, or of the recording, and with it the kind of report, the app's name and version, a
+- Sent: the text of the Diagnose report, of the recording, or of the Getters report, and with it the kind of report, the app's name and version, a
   count, the unit's clock time, and this car's logging id. **The Diagnose report includes the unit's network addresses.**
+- **The Getters report includes the car's identification number, the names of the driver profiles and stored routes.** It is
+  sent only when you tap **The getters**, or by itself after a Getters run while **Send reports** is on. Send it to a server
+  of your own only.
 - The logging id (`car-` and 24 letters and digits) is made of random numbers at the first start and kept in the app's
   folder. It is not the car's identification number and is made from nothing of the car.
 - **Never sent: the registry dump** (it can hold passwords; the sending part never opens it), anything of another app,
-  the car's identification number, positions, contacts, Wi-Fi names or passwords. The app sends only the two files it wrote itself.
+  contacts, Wi-Fi names or passwords. The Diagnose report and the recording hold no identification number and no position.
+  The app sends only the three files it wrote itself.
 - A report longer than the server takes (or than 200 kB) is cut in the middle, and the cut is marked in the text.
 - The server's certificate is checked against Mozilla's list of authorities, which comes with the app
   (`cacert.pem`). There is no way to switch that check off. A wrong clock in the unit makes it fail.
@@ -169,7 +201,7 @@ saved (the name only) and how the last sending ended.
   or your phone is silent while the lines are up.** Choose another source and the car shows that one again; the app notices and stops.
 - **Car's sound: left alone** sends the lines without asking. The car may then not show them at all. It is there to find out.
 - Nothing else is touched: not the dials, not the map, no warning, no setting of the car. Nothing is written outside the app's own
-  folder, but for the diagnostics report, the registry and the recording on a USB stick when you ask for them. Nothing of
+  folder, but for the diagnostics report, the registry, the recording and the Getters report on a USB stick when you ask for them. Nothing of
   the app runs unless it is opened. Logging sends only when an address was saved by you, see above.
 - With the 8-inch driver display the place may be smaller or show fewer lines.
 
@@ -225,7 +257,14 @@ to the DNS server's address and TCP 443 to the resolved addresses and nothing el
 session is closed after a good answer, after a failure and after 30 seconds when the lookup hangs; the address is saved
 only after the right hello, and not when the field was changed since; what is sent has the logging id, the kind, the app,
 the count and the text; the id is the same after a restart and has nothing of the car in it; the registry dump is never
-opened by the sending part; Save and Forget write in the app's folder only.
+opened by the sending part; Save and Forget write in the app's folder only; a report the server took is deleted from the
+app's folder and one it did not take is kept, the stick's copy untouched.
+
+The Getters' stories, with made-up values throughout: all 71 getters are called, on a thread of the app's own, and nothing
+else of the library is looked up, none of those that send, delete or write; every room a getter writes to is there, marked
+by the app, with 256 bytes to spare, at the sizes the real library's code has; the file has a line for each call with the
+very bytes; the identification number and the names are in that file and in no log, screen text or other file; a getter
+that never comes back is left out at the next run and at every run after; the upload has type `getters` and the file's text.
 
 `tests/screen.py` runs the screen's own files with Qt 6 on the PC and taps through every page: each part of the car's
 drawing can be coloured alone, in the night and the day look; text cannot be typed while the car drives. It also makes
@@ -243,6 +282,7 @@ emulator, the screen's request on the PC) have never run together.
 | [`app/src/dim.c`](app/src/dim.c) | the lines, the car's sound, the trip computer: **the part to read** |
 | [`app/src/feed.c`](app/src/feed.c), [`app/tools/feed.py`](app/tools/feed.py) | the feed, and a sender to try it with |
 | [`app/src/diag.c`](app/src/diag.c) | the diagnostics report, the recording of the car's signals |
+| [`app/src/get.c`](app/src/get.c) | Getters: the list of what is read, how each is called, and what is never called |
 | [`app/src/log.c`](app/src/log.c) | logging: the address, the filter's exception, the lookup, what is sent |
 | `app/src/fw.h` | the filter's structures, for the feed and for logging |
 | `app/src/main.cpp`, `shell.cpp` | the program's start; its window and tile on the centre screen |

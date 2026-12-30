@@ -1,4 +1,4 @@
-// The report of what an app sees on this unit: read only, see src/diag.c.
+// The report of what an app sees on this unit: read only, see src/diag.c. Getters: what the unit's library hands an app, see src/get.c.
 import QtQuick 2.0
 
 Item {
@@ -22,9 +22,10 @@ Item {
     }
     Row {
         y: parent.height - 64; spacing: 12
-        Btn { objectName: "diag again"; width: 150; size: 22; off: plane.recording; label: "Again"; onClicked: { plane.report = ""; sheet.contentY = 0; plane.asked(6) } }
-        Btn { objectName: "diag registry"; width: 250; size: 22; off: plane.recording; label: "Registry to USB"; onClicked: { plane.report = ""; sheet.contentY = 0; plane.asked(7) } }
-        Btn { objectName: "diag up"; width: 132; size: 22; label: "Up"; onClicked: sheet.contentY = Math.max(0, sheet.contentY - sheet.height + 40) }
-        Btn { objectName: "diag down"; width: 132; size: 22; label: "Down"; onClicked: sheet.contentY = Math.max(0, Math.min(sheet.contentHeight - sheet.height, sheet.contentY + sheet.height - 40)) }
+        Btn { objectName: "diag again"; width: 104; size: 22; off: plane.recording; label: "Again"; onClicked: { plane.report = ""; sheet.contentY = 0; plane.asked(6) } }
+        Btn { objectName: "diag registry"; width: 204; size: 22; off: plane.recording; label: "Registry to USB"; onClicked: { plane.report = ""; sheet.contentY = 0; plane.asked(7) } }
+        Btn { objectName: "diag getters"; width: 124; size: 22; off: plane.recording; label: "Getters"; onClicked: { plane.report = ""; sheet.contentY = 0; plane.asked(10) } }
+        Btn { objectName: "diag up"; width: 100; size: 22; label: "Up"; onClicked: sheet.contentY = Math.max(0, sheet.contentY - sheet.height + 40) }
+        Btn { objectName: "diag down"; width: 120; size: 22; label: "Down"; onClicked: sheet.contentY = Math.max(0, Math.min(sheet.contentHeight - sheet.height, sheet.contentY + sheet.height - 40)) }
     }
 }

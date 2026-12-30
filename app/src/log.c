@@ -8,9 +8,11 @@
  *   5. the exception is closed again: right after the answer, after a failure, or after 30 seconds, whichever is first.
  * Every step says in plain words how it went, on the page and in the log.
  *
- * What is sent: the Diagnose report (the file diag.txt of the app's folder) and the last Signals recording (signals.txt of the
- * app's folder), each as text in a small JSON envelope with the car's logging id. Nothing else is ever read for sending: not the
- * registry dump, not another app's file. The logging id is made from random bytes at the first start; it is not the car's
+ * What is sent: the Diagnose report (the file diag.txt of the app's folder), the last Signals recording (signals.txt) and the
+ * last Getters report (getters.txt, see get.c: that one holds the car's identification number, profile names and stored routes),
+ * each as text in a small JSON envelope with the car's logging id. Nothing else is ever read for sending: not the registry
+ * dump, not another app's file. A file that the server has taken whole is deleted from the app's folder, so that it is not sent a
+ * second time; the copy on a USB stick is never touched. The logging id is made from random bytes at the first start; it is not the car's
  * identification number and is made from nothing of the car.
  *
  * Certificates are checked, always: there is no way here to switch that off. The unit's own list of authorities is from 2013,
@@ -18,7 +20,7 @@
 #include "fw.h"
 
 enum { S_IDLE, S_WORK, S_READY, S_GRANT, S_ASK, S_DONE };
-enum { K_CHECK, K_DIAG, K_SIGNALS };
+enum { K_CHECK, K_DIAG, K_SIGNALS, K_GETTERS };
 enum { OPEN_MOST = 30000, GRANT_MOST = 2000, OWN_MOST = 200000, BODY_ROOM = OWN_MOST + 1200, MAGIC = 0x31474F4C };
 
 volatile int log_count, log_req;
@@ -353,18 +355,27 @@ static int sent_size(unsigned c)                       /* how many bytes it is o
   return k > 1 ? k : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
 }
 
+/* the three files, and for each a small one that says "the last one was sent, and taken away" */
+static const wchar_t *const own_file[4] = { L"", L"%sdiag.txt", L"%ssignals.txt", L"%sgetters.txt" };
+static const wchar_t *const sent_note[4] = { L"", L"diag.sent", L"signals.sent", L"getters.sent" };
+static u32 read_size, read_sum;                        /* of the file as it was read for sending */
+static int read_cut;
+static int marked(const wchar_t *name, int set);
+static u32 sum(const u8 *b, u32 n) { u32 h = 2166136261u; for (u32 i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u; return h; }
+
 static int payload(int kind, u32 most)
 {
   wchar_t path[320];
   clock_time c;
   DWORD size = 0;
   int n, at = 0, o, all = 0, room, cut = 0;
-  wsprintfW(path, kind == K_DIAG ? L"%sdiag.txt" : L"%ssignals.txt", g_data);      /* these two files of the app's own folder, and no other */
+  wsprintfW(path, own_file[kind], g_data);             /* these three files of the app's own folder, and no other */
   u8 *b = (u8 *)ihu_read_file(path, &size);
   if (!b) return 0;
   n = (int)size;
+  read_size = size; read_sum = sum(b, size);
   GetLocalTime(&c);
-  o = wsprintfW(body, L"{\"carId\":\"%s\",\"type\":\"%s\",\"app\":{\"name\":\"%s\",\"version\":\"%s\"},", car, kind == K_DIAG ? L"diag" : L"signals", APP_NAME, APP_VERSION);
+  o = wsprintfW(body, L"{\"carId\":\"%s\",\"type\":\"%s\",\"app\":{\"name\":\"%s\",\"version\":\"%s\"},", car, kind == K_DIAG ? L"diag" : kind == K_SIGNALS ? L"signals" : L"getters", APP_NAME, APP_VERSION);
   o += wsprintfW(body + o, L"\"createdAt\":\"%u-%02u-%02uT%02u:%02u:%02u\",\"seq\":%u,\"data\":{\"text\":\"", c.year, c.month, c.day, c.hour, c.minute, c.second, seq_next());
   if (!most) most = OWN_MOST;
   if (most < 2048) most = 2048;
@@ -388,6 +399,7 @@ static int payload(int kind, u32 most)
     for (int i = from; i < n; ) o += put_char(body + o, (unsigned)next_char(b, n, &i));
   }
   o += wsprintfW(body + o, cut ? L"\",\"cut\":true}}" : L"\"}}");
+  read_cut = cut;
   body[o] = 0;
   ihu_free(b);
   return 1;
@@ -398,11 +410,28 @@ static void result(const wchar_t *what)                /* of a report that was t
   clock_time c;
   GetLocalTime(&c);
   in();
-  wsprintfW(cfg.last, L"%u.%u.%u %u:%02u  %s: ", c.day, c.month, c.year, c.hour, c.minute, op_kind == K_DIAG ? L"Diagnose report" : L"Signals recording");
+  wsprintfW(cfg.last, L"%u.%u.%u %u:%02u  %s: ", c.day, c.month, c.year, c.hour, c.minute, op_kind == K_DIAG ? L"Diagnose report" : op_kind == K_SIGNALS ? L"Signals recording" : L"Getters report");
   copy(cfg.last + ihu_wcslen(cfg.last), what, 100);
   out();
   if (saved()) save();
   log_count++;
+}
+
+/* the server has it: the file is taken out of the app's folder, unless it is no longer the one that was read (a newer report was
+ * made while this one was on its way) or was too long to go whole. Only this one file; the stick's copy stays. */
+static void taken(int kind)
+{
+  wchar_t path[320];
+  DWORD size = 0;
+  if (read_cut) { step(L"The file stays in the app's folder: it was too long to go whole."); return; }
+  wsprintfW(path, own_file[kind], g_data);
+  u8 *b = (u8 *)ihu_read_file(path, &size);
+  int same = b && size == read_size && sum(b, size) == read_sum;
+  if (b) ihu_free(b);
+  if (!same) { step(L"A newer one was made meanwhile: its file stays, to be sent next."); return; }
+  if (!DeleteFileW(path)) { step(L"Its file in the app's folder could not be taken away (Windows error %u).", GetLastError()); return; }
+  marked(sent_note[kind], 1);
+  step(L"Its file in the app's folder is taken away, so that it is not sent twice.");
 }
 
 static void finish(const wchar_t *what)                /* what: for a report, how it ended */
@@ -421,8 +450,16 @@ static DWORD work_thread(void *unused)
     u32 dns[4];
     int why = 0, id = op_id, literal;
     if (state != S_WORK) continue;
-    if (op_kind != K_CHECK && !payload(op_kind, cfg.max)) {
-      step(op_kind == K_DIAG ? L"There is no Diagnose report yet: make one on the Diagnose page first." : L"There is no Signals recording yet: make one on the Car page first.");
+    int have = op_kind == K_CHECK || payload(op_kind, cfg.max);
+    if (!have && marked(sent_note[op_kind], 0)) {
+      step(op_kind == K_DIAG ? L"The last Diagnose report was sent already, and its file taken away: make a new one on the Diagnose page first." : op_kind == K_SIGNALS ? L"The last Signals recording was sent already, and its file taken away: make a new one on the Car page first."
+           : L"The last Getters report was sent already, and its file taken away: tap Getters on the Diagnose page for a new one.");
+      finish(L"nothing to send: the last one was sent already");
+      continue;
+    }
+    if (!have) {
+      step(op_kind == K_DIAG ? L"There is no Diagnose report yet: make one on the Diagnose page first." : op_kind == K_SIGNALS ? L"There is no Signals recording yet: make one on the Car page first."
+           : L"There is no Getters report yet: tap Getters on the Diagnose page first.");
       finish(L"nothing to send yet");
       continue;
     }
@@ -626,8 +663,8 @@ void log_tick(void)
     state = S_IDLE;
     log_count++;
   } else if (state == S_IDLE && !engine && !want_close && pending) {
-    int kind = pending & 1 ? K_DIAG : K_SIGNALS;
-    __sync_fetch_and_and(&pending, kind == K_DIAG ? ~1 : ~2);
+    int kind = pending & 1 ? K_DIAG : pending & 2 ? K_SIGNALS : K_GETTERS;
+    __sync_fetch_and_and(&pending, kind == K_DIAG ? ~1 : kind == K_SIGNALS ? ~2 : ~4);
     if (!saved()) return;
     for (int i = 0; cfg.host[i] && i < 127; i++) { op_host[i] = (char)cfg.host[i]; op_host[i + 1] = 0; }
     begin(kind);
@@ -682,6 +719,7 @@ void log_done(int id, int status, const wchar_t *answer)
     finish(0);
     return;
   }
+  if ((status == 201 || status == 200) && word(value(answer, "ok"), "true")) taken(op_kind);
   if ((status == 201 || status == 200) && word(value(answer, "ok"), "true")) finish(word(value(answer, "repeated"), "true") ? L"the server had it already" : L"sent");
   else if (status == 401) finish(L"refused: this server wants a token, or another one");
   else if (status == 413) finish(L"refused: too large for the server");
@@ -692,7 +730,7 @@ void log_done(int id, int status, const wchar_t *answer)
 }
 
 /* ---- from the page's buttons. 1 Check (the address), 2 Save, 3 Forget, 4 the token, 5 and 6 "Send reports" on and off,
- * 7 and 8 send the Diagnose report, the Signals recording now, 10 the address was typed at ---- */
+ * 7, 8 and 9 send the Diagnose report, the Signals recording, the Getters report now, 10 the address was typed at ---- */
 void log_ask(int what, const wchar_t *t)
 {
   if ((what == 1 || what == 4) && dim_drives) return;  /* nothing is typed while the car drives */
@@ -737,17 +775,19 @@ void log_ask(int what, const wchar_t *t)
     if (!saved()) return;
     cfg.send = what == 5;
     save();
-  } else if (what == 7 || what == 8) {
+  } else if (what >= 7 && what <= 9) {
     if (what == 8 && diag_recording()) { in(); steps[0] = 0; out(); step(L"The car is being listened to: stop the recording on the Car page first, then send it."); }
-    else if (saved()) __sync_fetch_and_or(&pending, what == 7 ? 1 : 2);
+    else if (what == 9 && get_running()) { in(); steps[0] = 0; out(); step(L"The getters are being read: send the report when that is done."); }
+    else if (saved()) __sync_fetch_and_or(&pending, what == 7 ? 1 : what == 8 ? 2 : 4);
   } else if (what == 10) { can_save = 0; typed_at = op_id; }
   log_count++;
 }
 
-/* a report (0) or a recording (1) was just made: sent once, if the owner has switched "Send reports" on */
+/* a report (0), a recording (1) or a Getters report (2) was just made: sent once, if the owner has switched "Send reports" on */
 void log_made(int what)
 {
-  if (saved() && cfg.send) __sync_fetch_and_or(&pending, what ? 2 : 1);
+  marked(sent_note[what + 1], -1);                     /* there is a new one: "the last one was sent" is no longer so */
+  if (saved() && cfg.send) __sync_fetch_and_or(&pending, what == 2 ? 4 : what ? 2 : 1);
 }
 
 void log_show_get(struct log_show *to)

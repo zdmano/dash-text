@@ -62,6 +62,11 @@ int diag_signals_get(wchar_t now[112], wchar_t first[112]);    /* the raw values
 void diag_registry(void);                            /* the whole registry into a file on the USB stick */
 extern wchar_t diag_report[];
 extern volatile int diag_count, diag_busy;           /* diag_count goes up when a report is done */
+int diag_sticks(wchar_t to[4][8]);                   /* the USB sticks that are in, as "\UH10": how many */
+
+/* get.c: the values the unit's library hands an app for the asking, read once into getters.txt */
+void get_run(void);
+int get_running(void);                               /* 1: the file is being written now */
 
 /* log.c: reports to the owner's own log server */
 struct log_show {                                    /* what the Logging page shows */
@@ -73,7 +78,7 @@ void log_start(void *engine);                        /* reads what was kept; the
 void log_ask(int what, const wchar_t *text);         /* a button of the Logging page */
 void log_done(int id, int status, const wchar_t *answer);       /* the screen's request is over */
 void log_tick(void);                                 /* five times a second, on the screen's thread */
-void log_made(int what);                             /* a Diagnose report (0) or a Signals recording (1) was just made */
+void log_made(int what);                             /* a Diagnose report (0), a Signals recording (1) or a Getters report (2) was just made */
 void log_show_get(struct log_show *to);
 int log_request_get(struct log_request *to);         /* 1: the screen is to make this request now */
 void log_diag_line(wchar_t *to);                     /* 400 characters: for the Diagnose report */

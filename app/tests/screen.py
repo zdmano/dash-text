@@ -164,6 +164,11 @@ at = find(root, "report").mapToScene(QPointF(0, 0)).y(); tap("diag down"); QTest
 check("Down and Up move the report with a tap", low < at - 300 and find(root, "report").mapToScene(QPointF(0, 0)).y() == at)
 asked.clear(); tap("diag registry"); check("Registry to USB asks for the registry", asked == [7])
 asked.clear(); tap("diag again"); check("Again asks once more", asked == [6] and "Looking" in text("report"))
+put(report="Dash Text, report"); asked.clear(); tap("diag getters"); check("Getters asks for the getters to be read, and the old report is off the screen", asked == [10] and "Looking" in text("report"))
+put(report="Getters: what the unit's library hands a Qt app for the asking. Read only: nothing is sent, nothing is set.\n\n69 getters read, in 105 calls. 0 left out in this run.\nNot called, as there is no stored route: 2.\nNot called by Getters: 15 that send a message, 1 that deletes a stored route, 1 that writes to the unit's shared memory.\n\nThe car's identification number: read, 17 bytes.\nNames of driver profiles: 3 read.\nStored routes: none.\n\nSaved as getters.txt in the app's folder. No USB stick was in.\nThat file holds the identification number, the profile names and the routes: send it to your own server only.\n")
+check("what came of it is shown", "69 getters read" in text("report")); save("getters"); put(report="")
+b = [find(root, n) for n in ("diag again", "diag registry", "diag getters", "diag up", "diag down")]
+check("the five buttons are side by side within the page", all(x.isVisible() for x in b) and all(p.mapToScene(QPointF(p.width(), 0)).x() <= q.mapToScene(QPointF(0, 0)).x() for p, q in zip(b, b[1:])) and b[-1].mapToScene(QPointF(b[-1].width(), 0)).x() <= root.property("safeX") + root.property("safeWidth") - 24)
 tap("diag back"); check("Back: home again", seen("nav car") and not seen("report"))
 
 # ---- Car
@@ -214,10 +219,12 @@ check("a good answer: Save offers the name", find(root, "log save").property("la
 tap("log save"); check("and asks the program to save it", net == [(2, "")])
 put(logFound="", logHost="logs.example.org", logChecked="29.12.2026 14:05", logSteps=""); QTest.qWait(30)
 check("saved: the name, when it was checked, Forget, and no keys", text("log host") == "logs.example.org" and text("log checked") == "Checked 29.12.2026 14:05" and seen("log forget") and not seen("log url") and not seen("key:q"))
-check("the page says that the report holds the unit's network addresses, and that the registry is never sent", "includes the unit's network addresses" in text("log notice") and "registry dump is never sent" in text("log notice"))
+check("the page says that the report holds the unit's network addresses, the Getters report the car's own number and names, and that the registry is never sent", "includes the unit's network addresses" in text("log notice")
+      and "The Getters report includes the car's identification number, profile names and stored routes" in text("log notice") and "registry dump is never sent" in text("log notice"))
+p = find(root, "log notice"); check("and all of that is within its card", p.mapToItem(p.parentItem(), QPointF(0, p.height())).y() <= p.parentItem().height() - 6)
 net.clear(); tap("log send"); put(logSend=1); tap("log send"); put(logSend=0)
 check("Send reports on and off", net == [(5, ""), (6, "")])
-net.clear(); tap("log now diag"); tap("log now signals"); check("Send now, the report and the recording", net == [(7, ""), (8, "")])
+net.clear(); tap("log now diag"); tap("log now signals"); tap("log now getters"); check("Send now: the report, the recording, the getters", net == [(7, ""), (8, ""), (9, "")])
 put(logLast="29.12.2026 14:05  Diagnose report: sent"); check("how the last one fared is shown", text("log last") == "Last: 29.12.2026 14:05  Diagnose report: sent")
 save("log")
 put(logNeeds=1); QTest.qWait(30); check("a server that wants a token: a line for it", seen("log token") and "wants a token" in find(root, "log token").property("hint"))

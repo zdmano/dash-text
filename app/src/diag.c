@@ -181,6 +181,13 @@ static void firewall(HANDLE core)
   if (lines_left <= 0) ADD(L"... and more");
 }
 
+int diag_sticks(wchar_t to[4][8])                     /* for get.c, whose thread runs only when none of the ones here does */
+{
+  storage(dll_load(L"coredll.dll"), 0);
+  memcpy(to, stick, sizeof stick);
+  return sticks;
+}
+
 static DWORD seen_id[2];
 static wchar_t seen_name[2][44];
 

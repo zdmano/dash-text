@@ -24,8 +24,8 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick", "signals", "signals-stick",
-           "log-start", "log-refuse", "log-check", "log-bad", "log-timeout", "log-upload", "log-bare"]
+STORIES = ["start", "show", "typed", "kept", "stop", "lost", "no-sound", "refused", "not-taken", "drives", "leave", "no-dim", "noqml", "feed", "feed-own", "feed-bridge", "feed-far", "diag", "diag-stick", "signals", "signals-stick", "getters", "getters-stick", "getters-skip",
+           "log-start", "log-refuse", "log-check", "log-bad", "log-timeout", "log-upload", "log-bare", "log-getters"]
 if len(sys.argv) < 2:
     bad = 0
     for c in [(s, u) for s in STORIES for u in ("3.0", "3.2")]:
@@ -104,9 +104,10 @@ OWN, MASK = ("192.168.55.1", "255.255.255.240") if STORY == "feed-own" else ("19
 SENDER = bytes([192, 168, 55, 6]) if STORY in ("feed-own", "feed-bridge") else bytes([192, 168, 43, 1])
 wall = []                                                # what was asked of the unit's network filter
 called, waits, ports = {}, set(), {}                                # where each socket was told to call; the sockets that do not wait
-STICK = STORY in ("diag-stick", "signals-stick", "log-upload")
+STICK = STORY in ("diag-stick", "signals-stick", "log-upload", "getters-stick")
 ROOT = [("HDD3", 0x110), ("Windows", 0x10), ("notes.txt", 0x20)] + ([("UH10", 0x110)] if STICK else [])
 REG = {"Comm\\Firewall": ([("Enabled", 4, 1), ("Name", 1, "cefw")], ["Rules"]), "Rules": ([("Blob", 3, 7)], [])}
+listed = [ROOT]
 regs, found_at = {0x80000000: ([], []), 0x80000001: ([("Colour", 4, 0xAB)], []), 0x80000002: ([], ["Comm\\Firewall"]), 0x80000003: ([], [])}, [0]
 cs = 0                                                   # the app's listener for the car's signals
 sig_info, sig_more = bytearray(40), bytearray(14)
@@ -123,6 +124,80 @@ lookup_takes, lookup_fails, grant, seed = [0], [0], [True], [7]
 stream_listener, stream_due = [0], []
 ENGINE, MANAGER, STREAM = 0x7000F600, 0x7000F640, 0x7000F700
 G_PROTOCOL, G_PORT, G_ADDRESS = (bytes.fromhex(x) for x in ("2bef71393e629a4f8cb16e79b806b9a7", "4d605ac32bd21a4e91b468f674ee674b", "9aae35b2641db849a44c5ff3d9095045"))
+
+
+# ---- the getters (src/get.c): what the made-up unit's library hands back. Sizes as the real library's code has them; every value
+# here is made up, the identification number and the names too.
+GET = STORY.startswith("getters") or STORY == "log-getters"
+G_SELF = {"CarSignal": 0x7000F400, "HUInfo": 0x7000F100, "CarConfiguration": 0x7000F800, "PersonalSettings": 0x7000F840, "Locale": 0x7000F880, "CarStat": 0x7000F8C0}
+G_BLOCKS = {"CarSignal": dict(GetInfo=0x28, GetInfoExtension=0xE), "HUInfo": dict(GetSystemDateTime=0x10),
+            "CarConfiguration": dict(GetCarType=0x58, GetTire=8, GetAudio=0xC, GetDriveMode=0xC, GetEntertainment=0x14, GetExternalDevice=0x10, GetFrontModule=0x10, GetRearModule=8, GetLight=0x10, GetLock=0x1C,
+                                     GetSeat=0x38, GetSensor=0x10, GetTelematic=0x18, GetTrafficInfo=8, GetDrivingAssist=0x44, GetOperateRestricted=4, GetNavigation=4, GetHardware=4, GetDriverDistraction=0xC),
+            "PersonalSettings": dict(GetRestrictProfileStatus=4, GetAdaptiveCruiseControl=0xC, GetClimate=0x4C, GetDoorLock=0x18, GetLight=0x3C, GetDriveMode=8, GetMirror=0x10, GetSuspension=8, GetDriverSupport=0x3C,
+                                     GetRestriction=0xC, GetSpeedAlert=0x14, GetElectricParkingBrake=8, GetWiper=8, GetNightMode=4, GetTrafficSignInformation=0x10, GetSpeech=0xC, GetCamera=0x10)}
+G_UNITS = dict(ClockFormat=(1, None), DateFormat=(2, 2), TemperatureUnit=(1, None), DistanceLongUnit=(1, None), DistanceShortUnit=(2, None), FuelConsumptionUnit=(3, None), SpeedUnit=(1, None), VolumeUnit=(2, None), PressureUnit=(3, None))
+G_NUMBERS = {"HUInfo": dict(RequestGetStartupLanguage=4, RequestGetSystemLanguage=7), "PersonalSettings": dict(GetProfileKeyID=2), "Locale": {"RequestGet" + k: 1 + len(k) % 3 for k in G_UNITS}}
+G_WORDS = dict({"RequestGet%sString" % k: v for k, v in G_UNITS.items()}, RequestGetDayOfWeekFormatString=(1, None))
+G_TEXTS = {"CarSignal": dict(GetVersionEcuSwString=(0x18, b"")), "CarConfiguration": dict(GetVersionHMI=(0x100, b"HMI-test 1.2"), GetVinString=(0x40, b"TESTCAR0000000017"))}
+G_OTHER = {"CarSignal": ["getAirQualityMeasureValueBackupCount", "GetAirQualityMeasureValue"], "PersonalSettings": ["GetProfileNameString"], "HUInfo": ["RequestGetSpeechLanguage", "RequestGetHardKeyTimerThreshold"],
+           "CarStat": ["RequestGetRouteInformationNum", "RequestGetRouteInformation"]}
+G_ALL = {(c, f) for t in (G_BLOCKS, G_NUMBERS, G_TEXTS, G_OTHER) for c in t for f in t[c]} | {("Locale", f) for f in G_WORDS}
+G_NEVER = re.compile("RequestDeleteRouteInformation|RequestPrepareCarConfigData|RequestPrepareRouteInformation|RequestStopRouteInformation|RequestADASInformation|RequestDestinationInfomation|RequestItineraryInfomation"
+                     "|RequestNotificationSet|RequestCloudEntryPointInformation|NaviAppInformation|RequestRestartQtApplication|RequestGNSSData|RequestLocDiagInfo|RequestPrepareEcuSwString|QVICIFSensor|QVICIFLocation|@QVICIF\\w+@@\\w*Set[A-Z]")
+VIN, PROFILES, ROUTE = b"TESTCAR0000000017", {1: "Driver One", 2: "Zo\u00eb", 13: "Guest"}, "made-up"
+AIRS = 2 if STORY == "getters-stick" else 0
+got, opened, roomy, hangs, lacks = [], set(), [0], [None], set()      # every call of a getter, in order; the classes opened; rooms checked; a getter that never comes back; names the unit lacks
+
+
+def roomy_at(at, size, zeros=0):
+    """the room a getter writes to is really there: marked by the app just before the call, with 256 marked bytes to spare behind it"""
+    m = bytes(uc.mem_read(at, size + 0x100))
+    assert m[:zeros] == bytes(zeros) and m[zeros:] == b"\xa5" * (len(m) - zeros), "the room for %d bytes is not there, or was not made ready" % size
+    roomy[0] += 1
+
+
+def getter(n):
+    """None: not one of the six classes' calls. Else what the call gives back"""
+    m = re.match(r"\?(\w+)@QVICIF(CarSignal|CarConfiguration|PersonalSettings|HUInfo|Locale|CarStat)@@", n)
+    if not m or (m.group(2) == "HUInfo" and m.group(1) == "AddEventCallback"): return None
+    fn, c = m.groups(); me = G_SELF[c]
+    if fn == "GetInstance": return me
+    assert current is not None, "a getter is called on the screen's thread"
+    assert arg(0) == me, "not called on its own object"
+    if (c, fn) == hangs[0]: return "hangs"
+    if fn == "Initialize": opened.add(c); got.append((c, fn)); return 0
+    assert c in opened, "called before its class was opened"
+    assert (c, fn) in G_ALL, "a call to the car that the app has no business with"
+    if fn in G_BLOCKS.get(c, ()):
+        size = G_BLOCKS[c][fn]; roomy_at(arg(1), size)
+        d = bytes(size) if (c, fn) == ("CarConfiguration", "GetTire") else bytes((i * 7 + size + len(fn)) % 250 + 1 for i in range(size))
+        uc.mem_write(arg(1), d); got.append((c, fn, (), d)); return arg(1)
+    if fn in G_NUMBERS.get(c, ()): got.append((c, fn, (), G_NUMBERS[c][fn])); return G_NUMBERS[c][fn]
+    if fn in G_WORDS:
+        a, b = G_WORDS[fn]; roomy_at(arg(1), 8)
+        assert arg(2) <= a and (b is None or arg(3) <= b), "asked for a number the library does not know"
+        t = b"" if (fn, arg(2)) == ("RequestGetSpeedUnitString", 1) else ("%s %d%s" % (fn[10:14], arg(2), "" if b is None else "/%d" % arg(3))).encode()
+        p = alloc(len(t) + 1); uc.mem_write(p, t + b"\0"); w32(arg(1), p, len(t) + 1); got.append((c, fn, (arg(2),) if b is None else (arg(2), arg(3)), t)); return arg(1)
+    if fn in G_TEXTS.get(c, ()):
+        needs, t = G_TEXTS[c][fn]
+        assert arg(2) >= needs, "the library copies %d bytes, the room is given as %d" % (needs, arg(2))
+        roomy_at(arg(1), arg(2), zeros=arg(2)); uc.mem_write(arg(1), t + b"\0"); got.append((c, fn, (), t)); return 0
+    if fn == "GetProfileNameString":
+        assert 1 <= arg(1) <= 13 and arg(3) >= 0x80, "not a profile the library knows"
+        t = PROFILES.get(arg(1), "").encode(); roomy_at(arg(2), arg(3), zeros=arg(3)); uc.mem_write(arg(2), t + b"\0"); got.append((c, fn, (arg(1),), t)); return 0
+    if fn == "getAirQualityMeasureValueBackupCount": got.append((c, fn, (), AIRS)); return AIRS
+    if fn == "GetAirQualityMeasureValue":
+        assert arg(2) <= min(AIRS, 24), "an hour the unit has nothing for"
+        roomy_at(arg(1), 16, zeros=16)
+        if not AIRS: got.append((c, fn, (arg(2),), None)); return 0x3300                # false; only the low byte counts
+        d = struct.pack("<4I", 1000 + arg(2), 31, 2000 + arg(2), 47); p = alloc(16); uc.mem_write(p, d); w32(arg(1), 2, p); got.append((c, fn, (arg(2),), d)); return 0x3301
+    if fn == "RequestGetSpeechLanguage": assert arg(1) == 7, "not asked for the system's language"; got.append((c, fn, (7,), 12)); return 12
+    if fn == "RequestGetHardKeyTimerThreshold": assert arg(1) in (0, 1); v = (300, 2000)[arg(1)]; got.append((c, fn, (arg(1),), v)); return 0xABCD0000 | v      # 16 bits count
+    if fn == "RequestGetRouteInformationNum": assert given(1) == ROUTE, "a route that is not there"; got.append((c, fn, (ROUTE,), 3)); return 0xAB0003
+    if fn == "RequestGetRouteInformation":
+        assert given(2) == ROUTE and arg(3) == 0 and arg(4) == 2, "not the points 0 to 2 of the route that is there: %d to %d" % (arg(3), arg(4))
+        roomy_at(arg(1), 0x324); d = struct.pack("<H", 3) + bytes((i * 3) % 251 for i in range(0x322)); uc.mem_write(arg(1), d); got.append((c, fn, (ROUTE, 0, 2), d)); return arg(1)
+    raise AssertionError("no stand-in for it")
 
 
 def ip4(b): return ".".join(str(x) for x in b)
@@ -187,7 +262,7 @@ def call_of(n):
     elif n == "LoadLibraryW": r = 104; order.append(n + " " + wstr(arg(0)))
     elif n == "GetProcAddressW":
         name = wstr(arg(1))
-        lacking = STORY == "no-dim" and "QVICIFBuiltInDIM" in name or BARE and (name.startswith(("Fwpm", "CeGenRandom", "GetNetworkParams")) or "StreamCore" in name or "QNetworkProxy" in name or "QSsl" in name)
+        lacking = [x for x in lacks if x in name] or STORY == "no-dim" and "QVICIFBuiltInDIM" in name or BARE and (name.startswith(("Fwpm", "CeGenRandom", "GetNetworkParams")) or "StreamCore" in name or "QNetworkProxy" in name or "QSsl" in name)
         r = 0 if lacking else stub(name)
     elif n == "AddVectoredExceptionHandler": pass
     elif n == "wsprintfW":
@@ -288,9 +363,11 @@ def call_of(n):
     elif n == "GetSystemInfo": uc.mem_write(arg(0), struct.pack("<HHIIIIIIIHH", 5, 0, 4096, 0x10000, 0x7FFFFFFF, 15, 4, 0, 65536, 7, 0x0F02))
     elif n == "GlobalMemoryStatus": w32(arg(0) + 4, 40, 2000 << 20, 1200 << 20, 0, 0, 1024 << 20, 900 << 20)
     elif n in ("FindFirstFileW", "FindNextFileW"):
-        if n[4] == "F": assert wstr(arg(0)) == "\\*"; found_at[0] = 0
-        r = found_at[0] < len(ROOT)
-        if r: name, attr = ROOT[found_at[0]]; found_at[0] += 1; w32(arg(1), attr); uc.mem_write(arg(1) + 40, name.encode("utf-16le") + b"\0\0")
+        if n[4] == "F":                                 # the top folder; or the app looks for stored routes in its own folder (src/get.c)
+            assert wstr(arg(0)) in ("\\*", DATA + "NativeRouteInfo_*.dat"), "another folder is looked through: %s" % wstr(arg(0)); found_at[0] = 0
+            listed[0] = ROOT if wstr(arg(0)) == "\\*" else [(f[len(DATA):], 0x20) for f in sorted(files) if f.startswith(DATA + "NativeRouteInfo_") and f.endswith(".dat")]
+        r = found_at[0] < len(listed[0])
+        if r: name, attr = listed[0][found_at[0]]; found_at[0] += 1; w32(arg(1), attr); uc.mem_write(arg(1) + 40, name.encode("utf-16le") + b"\0\0")
         r = (77 if r else 0xFFFFFFFF) if n[4] == "F" else r
     elif n == "GetDiskFreeSpaceExW": uc.mem_write(arg(2), struct.pack("<Q", 17000 << 20)); uc.mem_write(arg(3), struct.pack("<Q", 9000 << 20)); r = 1
     elif n == "RegOpenKeyExW":
@@ -314,6 +391,9 @@ def call_of(n):
         if r: w32(arg(1) + 8, 0x400 + found_at[0]); w32(arg(1) + 20, 5 + found_at[0]); uc.mem_write(arg(1) + 36, ("prog%d.exe" % found_at[0]).encode("utf-16le") + b"\0\0"); found_at[0] += 1
     elif n == "CloseToolhelp32Snapshot": r = 1
     # the car
+    elif GET and "QVICIF" in n and (g := getter(n)) is not None:
+        if g == "hangs": current.until = now + 10 ** 9; uc.reg_write(R[0], 0); uc.emu_stop(); return
+        r = g
     elif n == "?GetInstance@QVICIFBuiltInDIM@@SAPAV1@XZ": r = 0x7000F200
     elif n == "?Initialize@QVICIFBuiltInDIM@@QAAXXZ": assert arg(0) == 0x7000F200; car.append(("dim opened",))
     elif n.startswith("?RequestSetNowPlayingInfo@QVICIFBuiltInDIM"):
@@ -354,6 +434,7 @@ def call_of(n):
     elif "QVICIFStreamCore" in n: raise AssertionError("a call to the unit's streams that the app has no business with")
     elif n == "?GetInstance@QVICIFHUInfo@@SAPAV1@XZ": r = 0x7000F100
     elif n.startswith("?AddEventCallback@QVICIFHUInfo"): hu = arg(1); r = 1
+    elif re.search("QVICIF(HUInfo|CarStat|CarConfiguration|PersonalSettings|Locale|Sensor|Location)@", n): raise AssertionError("a call to the car's library that the app has no business with")
     # Qt
     elif n.startswith("??0QGuiApplication"): order.append("app " + " ".join(cstr(u32(arg(2) + 4 * i)) for i in range(1, u32(arg(1))))); r = arg(0)
     elif n.startswith("?fromWCharArray"): w32(arg(0), text(wstr(arg(1), arg(2)))); r = arg(0)
@@ -592,7 +673,7 @@ elif STORY in ("diag", "diag-stick"):
                                                              "WLAN: type 71", "gateway 192.168.43.1", "a socket for an app: yes", "bind 0", "exception for outgoing TCP to port 8765: not asked for", "ANSWERED, a sender is there: 1, 192.168.43.1", "it runs in user mode", "trust as Windows tells it: 2", "another program's memory (prog0.exe) may be opened: yes", "(prog2.exe) may be opened",
                                                              "[Comm\\Firewall]", "Enabled = 1 (0x1)", 'Name = "cefw"', "  [Rules]", "Blob: 4 bytes of type 3", "prog0.exe (5)", "3 programs", "average 74, current 123, unit 0")))
     check("a file is no folder, and no hardware address is in it", "notes.txt" not in rep)
-    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 2.0.1, report of 29.12.2026 14:05\r\n== Windows"))
+    check("it is in the app's folder", files.get(DATA + "diag.txt", b"").startswith(b"Dash Text 2.1.0, report of 29.12.2026 14:05\r\n== Windows"))
     check("the car was not touched", not car)
     tap(7); advance(1500); rep2 = props.get("report", ""); got = files.get("\\UH10\\dash-text-registry.txt", b"").decode()
     if STORY == "diag": check("the registry without a stick: the screen says so, nothing is written", "No USB stick to write the registry" in rep2 and not got)
@@ -622,6 +703,70 @@ elif STORY in ("signals", "signals-stick"):
     check("Stop: no longer listening, and the screen says where it is", car[-1] == ("signals left",) and "== Stopped." in rep and ("Saved as dash-text-signals.txt" in rep) == STICK and " stopped, no longer listening: 1" in files[name].decode() and props["rawNow"] == "")
     check("the recording is in the app's own folder as well, for sending", files[DATA + "signals.txt"] == files[name] and not wall2 and not looked)
     n = len(files[name]); sig_more[0] = 3; advance(1500); check("after Stop nothing more is read or written", len(files[name]) == n and len(car) == 4)
+
+elif STORY in ("getters", "getters-stick"):
+    if STICK: files[DATA + "NativeRouteInfo_%s.dat" % ROUTE] = bytes(32)
+    tap(10); advance(3000)
+    rep = props.get("report", ""); txt = files.get(DATA + "getters.txt", b"").decode("ascii"); L = txt.split("\r\n")
+    if "-v" in sys.argv: print(rep); print(txt)
+    by = lambda c, f: [g for g in got if g[:2] == (c, f)]
+    looked_up = {m.groups()[::-1] for m in (re.match(r"\?(\w+)@QVICIF(\w+)@@", n) for n in by_name) if m and m.group(2) in G_SELF} - {("HUInfo", "AddEventCallback")}
+    routes = {("CarStat", "RequestGetRouteInformationNum"), ("CarStat", "RequestGetRouteInformation")}
+    asked_of = {g[:2] for g in got if g[1] != "Initialize"}
+    check("every getter was called on a thread of the app's own, not on the screen's (the stand-ins refuse it otherwise): %d calls" % len(got), len(got) > 100 and len(threads) == 3)
+    check("the first line says what it is", L[0].startswith("Dash Text 2.1.0 getters, 29.12.2026 14:05. Each line: class and name,") and txt.endswith("\r\n"))
+    check("each of the six classes is opened once, before its getters: %s" % [g[0] for g in got if g[1] == "Initialize"], sorted(g[0] for g in got if g[1] == "Initialize") == sorted(G_SELF))
+    check("all %d getters of the list are called, and nothing else of the library is even looked up" % len(G_ALL), len(G_ALL) == 71 and asked_of == (G_ALL if STICK else G_ALL - routes) and looked_up == G_ALL | {(c, f) for c in G_SELF for f in ("GetInstance", "Initialize")})
+    check("none of those that send, delete or write is looked up, in no class", not [n for n in by_name if G_NEVER.search(n)] and not [n for n in by_name if "APS_" in n and not n.startswith(("?Get", "??0", "??1"))])
+    check("every room written to was there, marked, with 256 bytes to spare: %d rooms" % roomy[0], roomy[0] == len([g for g in got if len(g) == 4 and (g[1] in G_WORDS or g[1] in ("GetProfileNameString", "GetAirQualityMeasureValue", "RequestGetRouteInformation") or any(g[1] in t.get(g[0], ()) for t in (G_BLOCKS, G_TEXTS)))]) and roomy[0] >= 89)
+    want = []
+    for g in got:
+        if len(g) != 4: continue
+        c, f, a, v = g; name = "%s::%s%s" % (c, f, "(%s)" % ",".join(str(x) for x in a) if a else "")
+        if f in G_BLOCKS.get(c, ()) or f == "RequestGetRouteInformation": want.append("%s %d %s" % (name, len(v), v.hex()))
+        elif f == "GetAirQualityMeasureValue": want.append(name + (" false count 0" if v is None else " true count 2 " + v.hex()))
+        elif isinstance(v, int): want.append("%s int %d" % (name, v))
+        else: want.append('%s text %d %s "%s"' % (name, len(v), v.hex(), "".join(chr(x) if 32 <= x < 127 else "." for x in v)))
+    missing = [w for w in want if not [x for x in L if x == w or x.startswith(w + " (")]]
+    check("a line for each call, with the very bytes the library gave: %d lines %s" % (len(want), missing[:2]), not missing and len(want) == len(set(want)))
+    check("a block of zeros and an empty text of the car's configuration say why they are so", "CarConfiguration::GetTire 8 0000000000000000 (all zeros: the unit's store of the car's configuration was not made ready)" in L
+          and 'CarSignal::GetVersionEcuSwString text 0  "" (empty: the unit fills it only when asked by a message, and this app sends none)' in L and "(all zeros" not in "".join(x for x in L if "GetCarType" in x))
+    check("numbers of 16 bits are cut to them, a bool to its low byte", "HUInfo::RequestGetHardKeyTimerThreshold(1) int 2000" in L and ("CarSignal::GetAirQualityMeasureValue(2) true count 2 " + struct.pack("<4I", 1002, 31, 2002, 47).hex() in L) == STICK)
+    check("the ones never called are named, with the reason: %d" % len([x for x in L if " not called by Getters: " in x]), len([x for x in L if " not called by Getters: it sends a message" in x]) == 15 and "CarStat::RequestDeleteRouteInformation not called by Getters: it deletes a stored route" in L
+          and "CarConfiguration::RequestPrepareCarConfigData not called by Getters: it writes to the unit's shared memory" in L)
+    if STICK: check("a stored route of the app's folder is read: its count, then its points", "CarStat::RequestGetRouteInformationNum(made-up) int 3" in L and [x for x in L if x.startswith("CarStat::RequestGetRouteInformation(made-up,0,2) 804 0300")] and "Stored routes: read, 804 bytes." in rep)
+    else: check("no stored route: the two route getters are not called, and the file says why", not asked_of & routes and "Not called, as there is no stored route: 2." in rep and [x for x in L if x.startswith("CarStat::RequestGetRouteInformationNum not called: no stored route")] and "Stored routes: none." in rep)
+    check("the screen: how many were read and left out: %s" % rep.splitlines()[2:3], ("%d getters read, in %d calls. 0 left out in this run." % (71 if STICK else 69, len(want))) in rep and "Not called by Getters: 15 that send a message, 1 that deletes a stored route, 1 that writes" in rep)
+    check("the screen says of the car's own values only that they were read", "identification number: read, 17 bytes." in rep and "Names of driver profiles: 3 read." in rep and "send it to your own server only" in rep)
+    own = [VIN.decode(), VIN.hex(), "Driver One", "Guest", "Zo\u00eb".encode().hex()]
+    everywhere = "\n".join(log) + files.get(DATA + "view.log", b"").decode("latin-1") + "".join(str(v) for v in props.values()) + files.get(DATA + "diag.txt", b"").decode("latin-1")
+    check("the identification number and the names are in the file", all(x in txt for x in own))
+    check("and nowhere else: not on the screen, not in the log", not [x for x in own if x in everywhere] and not [f for f, d in files.items() if VIN in d and f not in (DATA + "getters.txt", "\\UH10\\dash-text-getters.txt")])
+    check("the note of the call under way is gone, and no getter is on the list of those left out", DATA + "getter.try" not in files and DATA + "getters.skip" not in files and props["busy"] == 0)
+    check("nothing was sent to the car and nothing into the network", not car and not net and not wall and not wall2 and not looked and "reqId" not in props)
+    if STICK: check("the same on the stick", files.get("\\UH10\\dash-text-getters.txt") == files[DATA + "getters.txt"] and "and as dash-text-getters.txt on the USB stick" in rep)
+    else: check("no stick: the screen says so", "No USB stick was in." in rep)
+    n = len(got); tap(6); advance(1500); check("a Diagnose report after it has nothing of them", not [x for x in own if x in props["report"] + files[DATA + "diag.txt"].decode()] and len(got) == n)
+elif STORY == "getters-skip":
+    files[DATA + "getter.try"] = b"CarConfiguration::GetSeat"; lacks.add("RequestGetVolumeUnit@")
+    tap(10); advance(3000); rep = props["report"]; L = files[DATA + "getters.txt"].decode().split("\r\n")
+    check("a note left behind names the getter that ended the app: it goes on the list, and is not called", files.get(DATA + "getters.skip") == b"CarConfiguration::GetSeat\r\n" and DATA + "getter.try" not in files
+          and not [g for g in got if g[1] == "GetSeat"] and not [n for n in by_name if "GetSeat@" in n])
+    check("the file and the screen say so", "CarConfiguration::GetSeat was being called when the app ended the last time: it is left out from now on" in L and "CarConfiguration::GetSeat left out: ended the app in an earlier run" in L and "  GetSeat: ended the app in an earlier run" in rep)
+    check("a getter this unit's library lacks is left out, and said: %s" % rep.splitlines()[2:3], "Locale::RequestGetVolumeUnit left out: not in this unit's library" in L and "67 getters read" in rep and "2 left out in this run." in rep and [g for g in got if g[1] == "RequestGetVolumeUnitString"])
+    hangs[0] = ("PersonalSettings", "GetClimate"); got.clear(); tap(10); advance(3000)
+    L = files[DATA + "getters.txt"].decode().split("\r\n")
+    check("a getter that never comes back: the note names it, and what was read before it is in the file", files.get(DATA + "getter.try") == b"PersonalSettings::GetClimate" and props["busy"] == 1
+          and [x for x in L if x.startswith("PersonalSettings::GetRestrictProfileStatus 4 ")] and not [x for x in L if "GetClimate" in x] and not [g for g in got if g[1] == "GetDoorLock"])
+    hangs[0] = None; got.clear(); opened.clear(); boot(); advance(1500); tap(10); advance(3000); rep = props["report"]
+    check("at the next start it is on the list as well, for good: %s" % files.get(DATA + "getters.skip"), files.get(DATA + "getters.skip") == b"CarConfiguration::GetSeat\r\nPersonalSettings::GetClimate\r\n" and DATA + "getter.try" not in files
+          and not [g for g in got if g[1] in ("GetSeat", "GetClimate")] and [g for g in got if g[1] == "GetDoorLock"] and "66 getters read" in rep and "3 left out in this run." in rep)
+    got.clear(); tap(10); advance(3000); check("and at every run after that", not [g for g in got if g[1] in ("GetSeat", "GetClimate")] and files[DATA + "getters.skip"].count(b"\r\n") == 2 and "66 getters read" in props["report"])
+    files[DATA + "getter.try"] = b"Locale::Initialize"; got.clear(); opened.clear(); boot(); advance(1500); tap(10); advance(3000)
+    L = files[DATA + "getters.txt"].decode().split("\r\n")
+    check("a class whose opening ended the app is left out with all its getters", not [g for g in got if g[0] == "Locale"] and "Locale left out with its 19 getters: opening it ended the app in an earlier run" in L and "  Locale: opening it ended the app in an earlier run" in props["report"]
+          and [g for g in got if g[0] == "CarStat"] == [("CarStat", "Initialize")])
+    check("nothing was sent to the car and nothing into the network", not car and not net and not wall2 and not looked)
 
 elif LOG:
     HELLO = '{"ok":true,"service":"ihu-log","api":1,"time":"2026-12-30T10:00:00.000Z","maxBytes":%d,"needsToken":%s,"database":true}'
@@ -743,19 +888,29 @@ elif LOG:
         if "-v" in sys.argv: print(body)
         check("Send now: the same narrow session as for a Check: %s" % got, got == WANT and len(wall2) == k + 5)
         check("the report goes to /api/v1/reports as a POST, with the token: %s %s %s %r" % (asked_for(), props["reqPost"], props["reqUrl"], props["reqToken"]), asked_for() == 3 and props["reqPost"] == 1 and props["reqUrl"] == "https://%s/api/v1/reports" % HOST and props["reqToken"] == "s3cret-Token")
-        check("the envelope: carId, type, app, createdAt, seq, data: %s" % sorted(j), sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["carId"] == props["carId"] and j["type"] == "diag" and j["app"] == {"name": "Dash Text", "version": "2.0.1"}
+        check("the envelope: carId, type, app, createdAt, seq, data: %s" % sorted(j), sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["carId"] == props["carId"] and j["type"] == "diag" and j["app"] == {"name": "Dash Text", "version": "2.1.0"}
               and j["createdAt"] == "2026-12-29T14:05:09" and j["seq"] == 1 and sorted(j["data"]) == ["text"])
-        check("the text is the Diagnose report as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "diag.txt"] and j["data"]["text"].startswith("Dash Text 2.0.1, report of"))
+        check("the text is the Diagnose report as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "diag.txt"] and j["data"]["text"].startswith("Dash Text 2.1.0, report of"))
         check("only these files were read for it: %s" % sorted(set(x.split("\\")[-1] for x in reads)), set(reads) <= {DATA + "diag.txt", DATA + "log-seq.bin", APP + "cacert.pem"} and DATA + "diag.txt" in reads)
         check("nothing of the registry is in it", "HKEY_CURRENT_USER" not in body and "dword" not in body and "Colour" not in body and not [x for x in reads if "registry" in x])
         answer(201, '{"ok":true,"id":"6771"}'); advance(500)
         check("taken: the page says so, with the time, and the session is closed: %s" % props["logLast"], props["logLast"] == "29.12.2026 14:05  Diagnose report: sent" and last_session()[0][-1] == ("closed",) and props["logBusy"] == 0)
+        check("its file is taken out of the app's folder, so that it is not sent twice; the stick's copy stays", DATA + "diag.txt" not in files and files.get("\\UH10\\dash-text-diag.txt", b"").startswith(b"Dash Text 2.1.0, report of") and "is taken away, so that it is not sent twice" in props["logSteps"])
+        n = asked_for(); press(7); advance(1500)
+        check("a second tap sends nothing, and says that the last one was sent already: %s" % props["logLast"], asked_for() == n and "was sent already" in props["logSteps"] and "nothing to send: the last one was sent already" in props["logLast"] and "yet" not in props["logLast"])
+        tap(6); advance(1500); kept = files[DATA + "diag.txt"]
         press(7); advance(1500); j = json.loads(props["reqBody"]); answer(401, '{"ok":false,"error":"this server wants a token from the car"}'); advance(500)
-        check("the next one has the next number; a refusal is said: %s" % props["logLast"], j["seq"] == 2 and "wants a token" in props["logLast"] and struct.unpack("<I", files[DATA + "log-seq.bin"])[0] == 2)
+        check("a report the server did not take stays in the app's folder", files.get(DATA + "diag.txt") == kept and "taken away" not in props["logSteps"])
+        for status in (0, -1, 500): press(7); advance(1500); answer(status, '{"ok":true}'); advance(500); check("  so after status %d" % status, files.get(DATA + "diag.txt") == kept)
+        press(7); advance(1500); advance(40000); tap(6); advance(1500); newer = files[DATA + "diag.txt"]; answer(201, '{"ok":true,"id":"6775"}'); advance(500)
+        check("no answer within 30 seconds, and one that comes late: nothing is taken away", newer != kept and files.get(DATA + "diag.txt") == newer)
+        press(7); advance(1500); sent = json.loads(props["reqBody"])["data"]["text"].encode(); tap(6); advance(1500); newer = files[DATA + "diag.txt"]; answer(201, '{"ok":true,"id":"6776"}'); advance(500)
+        check("a report made while the one before it was on its way is not the one that was sent: it stays", sent != newer and files.get(DATA + "diag.txt") == newer and "A newer one was made meanwhile" in props["logSteps"] and props["logLast"].endswith("Diagnose report: sent"))
+        check("the next one has the next number", j["seq"] == 2)
         n = asked_for(); advance(120000); check("nothing is sent again by itself", asked_for() == n and wall2[-1][0] == "closed")
         press(5); advance(300); tap(6); advance(2500); j = json.loads(props["reqBody"])
-        check("Send reports on: a report is sent once when it is made", props["logSend"] == 1 and asked_for() == n + 1 and j["type"] == "diag" and j["seq"] == 3 and 'last: 29.12.2026 14:05  Diagnose report: refused' in j["data"]["text"])
-        answer(200, '{"ok":true,"id":"6771","repeated":true}'); advance(500); check("  %s" % props["logLast"], "had it already" in props["logLast"])
+        check("Send reports on: a report is sent once when it is made", props["logSend"] == 1 and asked_for() == n + 1 and j["type"] == "diag" and j["seq"] == 8 and 'last: 29.12.2026 14:05  Diagnose report: sent' in j["data"]["text"] and struct.unpack("<I", files[DATA + "log-seq.bin"])[0] == 8)
+        answer(200, '{"ok":true,"id":"6771","repeated":true}'); advance(500); check("  %s; that file is taken away as well" % props["logLast"], "had it already" in props["logLast"] and DATA + "diag.txt" not in files)
         n = asked_for(); advance(90000); check("  and not a second time", asked_for() == n)
         reads.clear(); tap(8); advance(1200); sig_more[4] = 2; call(u32(u32(cs) + 4 * 1), cs, 0, 0); advance(600); press(8); advance(1000)
         check("while the car is listened to nothing of it is sent: %s" % props["logSteps"].strip(), asked_for() == n and "stop the recording" in props["logSteps"])
@@ -763,6 +918,8 @@ elif LOG:
         check("a recording that ends is sent once, as type signals", asked_for() == n + 1 and j["type"] == "signals" and j["data"]["text"].encode() == files[DATA + "signals.txt"] and " more 0000000002" in j["data"]["text"])
         check("for that the app read its own folder's copy, not the stick: %s" % sorted(set(reads)), not [x for x in reads if not x.startswith(DATA) and x != APP + "cacert.pem"])
         answer(201, '{"ok":true,"id":"1"}'); advance(500)
+        check("the recording's file is taken away after it was sent, the stick's copy stays, and Send now says so", DATA + "signals.txt" not in files and b" more 0000000002" in files["\\UH10\\dash-text-signals.txt"]
+              and (press(8), advance(1500), "The last Signals recording was sent already" in props["logSteps"])[2])
         press(6); advance(300); tap(6); advance(2500); check("Send reports off again: nothing more goes by itself", props["logSend"] == 0 and asked_for() == n + 1)
         check_and_save(most=2048); press(4, "t"); advance(200)
         files[DATA + "diag.txt"] = ("caf\u00e9 \"quoted\" \\ tab\t" + "".join("line %d of a long report\r\n" % i for i in range(400)) + "the end").encode()
@@ -770,8 +927,30 @@ elif LOG:
         check("a report too long for the server is cut, and says so: %d bytes for 2048" % len(body.encode()), len(body.encode()) <= 2048 and j["data"].get("cut") is True and "[... cut here by Dash Text:" in t
               and t.startswith("caf\u00e9 \"quoted\" \\ tab\tline 0 of") and t.endswith("line 399 of a long report\r\nthe end") and len(t) > 1200)
         answer(413); advance(500); check("  %s" % props["logLast"], "too large" in props["logLast"])
+        press(7); advance(1500); answer(201, '{"ok":true,"id":"9"}'); advance(500)
+        check("a report that could only go cut stays in the app's folder, though the server took it", len(files.get(DATA + "diag.txt", b"")) > 9000 and "too long to go whole" in props["logSteps"])
         check("in all of it: no rule but for the DNS servers and the server's addresses, every session closed", set(rules()) == set(WANT[1:]) and wall2[-1][0] == "closed" and len([w for w in wall2 if w[0] == "open"]) == len([w for w in wall2 if w[0] == "closed"]))
         check("and the only calls to port 443 were the test calls to the server (the others are the Diagnose report's, to port 8765)", not [c for c in net if c[0] == "connect" and c[1][2:4] == b"\x01\xbb" and c[1][4:] != bytes([203, 0, 113, 7])] and not [c for c in net if c[0] == "connect" and c[1][2:4] not in (b"\x01\xbb", b"\x22\x3d")])
+    elif STORY == "log-getters":
+        check_and_save()
+        press(9); advance(1500); check("Send now without a Getters report: nothing is sent, and the page says why", asked_for() == 1 and "no Getters report yet" in props["logSteps"] and "Getters report: nothing to send yet" in props["logLast"])
+        tap(10); advance(3000); check("Send reports is off: a Getters report that is made is not sent", asked_for() == 1 and DATA + "getters.txt" in files and len(looked) == 1)
+        reads.clear(); n = asked_for(); press(9); advance(1500); body = props["reqBody"]; j = json.loads(body)
+        check("Send now: the same narrow session, and a POST to /api/v1/reports", last_session()[0] == WANT and asked_for() > n and props["reqPost"] == 1 and props["reqUrl"] == "https://%s/api/v1/reports" % HOST)
+        check("the envelope has type getters and the app's version: %s" % j["app"], sorted(j) == ["app", "carId", "createdAt", "data", "seq", "type"] and j["type"] == "getters" and j["app"] == {"name": "Dash Text", "version": "2.1.0"} and j["carId"] == props["carId"] and sorted(j["data"]) == ["text"])
+        check("the text is getters.txt as it is in the app's folder, and nothing else", j["data"]["text"].encode() == files[DATA + "getters.txt"] and j["data"]["text"].startswith("Dash Text 2.1.0 getters, ") and VIN.decode() in j["data"]["text"])
+        check("only these files were read for it: %s" % sorted(set(x.split("\\")[-1] for x in reads)), set(reads) <= {DATA + "getters.txt", DATA + "log-seq.bin", APP + "cacert.pem"} and DATA + "getters.txt" in reads)
+        answer(201, '{"ok":true,"id":"6772"}'); advance(500)
+        check("taken: the page says so, and the session is closed: %s" % props["logLast"], props["logLast"] == "29.12.2026 14:05  Getters report: sent" and last_session()[0][-1] == ("closed",) and props["logBusy"] == 0)
+        check("its file is taken out of the app's folder; a second tap says that it was sent already", DATA + "getters.txt" not in files and (press(9), advance(1500), "The last Getters report was sent already" in props["logSteps"])[2])
+        check("the identification number is in what was sent and nowhere on the page or in the log", not [x for x in (VIN.decode(), "Driver One") if x in "\n".join(log) + props["logSteps"] + props["logLast"] + props["report"]])
+        n = asked_for(); advance(60000); check("nothing is sent again by itself", asked_for() == n)
+        press(5); advance(300); tap(10); advance(4000); j = json.loads(props["reqBody"])
+        check("Send reports on: a Getters report is sent once when it is made", asked_for() > n and j["type"] == "getters" and j["seq"] == 2 and j["data"]["text"].startswith("Dash Text 2.1.0 getters, ") and VIN.decode() in j["data"]["text"])
+        answer(201, '{"ok":true,"id":"6773"}'); advance(500); n = asked_for(); advance(90000); check("  and not a second time", asked_for() == n and wall2[-1][0] == "closed")
+        tap(6); advance(3000); j = json.loads(props["reqBody"]); check("a Diagnose report goes as before, as type diag, without any of it", asked_for() == n + 1 and j["type"] == "diag" and VIN.decode() not in props["reqBody"])
+        answer(201, '{"ok":true,"id":"6774"}'); advance(500)
+        check("in all of it: no rule but for the DNS servers and the server's addresses, every session closed", set(rules()) == set(WANT[1:]) and wall2[-1][0] == "closed" and len([w for w in wall2 if w[0] == "open"]) == len([w for w in wall2 if w[0] == "closed"]))
     elif STORY == "log-bare":
         idf = props["carId"]
         check("no random numbers from Windows: an id is made from the clocks all the same: %s" % idf, re.fullmatch("car-[0-9a-f]{24}", idf) is not None and not randoms and len(set(idf[4:])) > 4 and not car)
@@ -780,7 +959,7 @@ elif LOG:
               "Filter: this unit has no way to ask for an exception", "Lookup: logs.example.org is at 203.0.113.7", "turned back, Windows error 10013", "Proxy: this unit's Qt has no call", "Certificates: this unit's Qt has no call", "Registration with the unit: this unit has no such call")))
         answer(0); advance(500); check("and it ends as any failure does", props["logBusy"] == 0 and props["logFound"] == "")
 
-other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STICK and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt", "\\UH10\\dash-text-signals.txt"))]
+other = [w for w in written if not w.lower().startswith(DATA.lower()[:-1]) and not (STICK and w in ("\\UH10\\dash-text-diag.txt", "\\UH10\\dash-text-registry.txt", "\\UH10\\dash-text-signals.txt", "\\UH10\\dash-text-getters.txt"))]
 check("written to: its own folder only %s" % (other[:3] or ""), not other)
 check("no call without a stand-in %s" % (sorted(unknown) or ""), not unknown)
 if "-v" in sys.argv: print("\n".join(log)); print(car)

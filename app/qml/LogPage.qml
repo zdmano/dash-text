@@ -48,14 +48,16 @@ Item {
         }
         Card {                                    // sending
             visible: logging.saved && !logging.keysUp
-            width: parent.width; height: 256
+            width: parent.width; height: 278
             Toggle {
-                objectName: "log send"; width: parent.width; name: "Send reports"; detail: "once each, when a report or a recording is made"
+                objectName: "log send"; width: parent.width; name: "Send reports"; detail: "once each: a report, a recording, the getters"
                 on: plane.logSend !== 0; onClicked: plane.net(plane.logSend ? 6 : 5, "")
             }
             Rectangle { x: 30; y: 92; width: parent.width - 60; height: 1; color: ui.line }
-            Btn { objectName: "log now diag"; x: 16; y: 106; width: (parent.width - 44) / 2; height: 60; size: 21; off: plane.logBusy; label: "Send the report now"; onClicked: plane.net(7, "") }
-            Btn { objectName: "log now signals"; x: (parent.width + 12) / 2; y: 106; width: (parent.width - 44) / 2; height: 60; size: 21; off: plane.logBusy || plane.recording; label: "Send the recording now"; onClicked: plane.net(8, "") }
+            Text { x: 30; y: 122; text: "Send now"; color: ui.soft; font.pixelSize: 21 }
+            Btn { objectName: "log now diag"; x: 144; y: 106; width: (parent.width - 184) / 3; height: 60; size: 21; off: plane.logBusy; label: "The report"; onClicked: plane.net(7, "") }
+            Btn { objectName: "log now signals"; x: 156 + (parent.width - 184) / 3; y: 106; width: (parent.width - 184) / 3; height: 60; size: 21; off: plane.logBusy || plane.recording; label: "The recording"; onClicked: plane.net(8, "") }
+            Btn { objectName: "log now getters"; x: 168 + 2 * (parent.width - 184) / 3; y: 106; width: (parent.width - 184) / 3; height: 60; size: 21; off: plane.logBusy; label: "The getters"; onClicked: plane.net(9, "") }
             Text {
                 objectName: "log last"
                 x: 30; y: 178; width: parent.width - 60; elide: Text.ElideRight; textFormat: Text.PlainText; color: ui.text; font.pixelSize: 21
@@ -64,7 +66,7 @@ Item {
             Text {
                 objectName: "log notice"
                 x: 30; y: 208; width: parent.width - 60; wrapMode: Text.WordWrap; color: ui.soft; font.pixelSize: 17
-                text: "The Diagnose report includes the unit's network addresses. The registry dump is never sent."
+                text: "The Diagnose report includes the unit's network addresses. The Getters report includes the car's identification number, profile names and stored routes. The registry dump is never sent."
             }
         }
         Card {                                    // how it went, step by step

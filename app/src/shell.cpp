@@ -144,7 +144,8 @@ public:
     if (sysui) sysui->requestFullScreenView();
   }
 
-  /* a button: 1 show, 0 take it off, 2 and 3 whether the car's sound is asked for (dim.c); 4 and 5 the feed on and off (feed.c); 6 a report (diag.c) */
+  /* a button: 1 show, 0 take it off, 2 and 3 whether the car's sound is asked for (dim.c); 4 and 5 the feed on and off (feed.c); 6 a report, 7 the registry,
+   * 8 and 9 the car's signals (diag.c); 10 the getters (get.c) */
   void onAsk(int what)
   {
     ihu_log(L"[view] asked for %d", what);
@@ -153,6 +154,7 @@ public:
     else if (what == 6) diag_run();
     else if (what == 7) diag_registry();
     else if (what == 8 || what == 9) diag_signals(what == 8);
+    else if (what == 10) get_run();
     else if (what >= 20 && what <= 22) { look[0] = what - 20; look_keep(); }       /* the look: night, day, as the car has it */
     else if (what >= 30 && what <= 34) { look[1] = what - 30; look_keep(); }       /* and the accent colour */
     beat();
