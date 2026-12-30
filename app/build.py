@@ -18,7 +18,7 @@ import toolchain  # noqa: E402
 
 SDK, OUT, SRC = (os.path.normpath(os.path.join(HERE, *p)) for p in (("..", "sdk"), ("build",), ("src",)))
 CONF = manifest.read_conf(os.path.join(HERE, "app.conf"))
-SUMMARY = "Your own four lines of text on the driver display, typed in the car or fed live from a phone or laptop on the car's Wi-Fi. With a diagnostics report, the car's raw signals, and reports to your own log server."
+SUMMARY = "Your own four lines of text on the driver display, typed in the car or fed live over the car's Wi-Fi. With a diagnostics report, the car's raw signals, and reports to your own log server."
 
 
 def program():
